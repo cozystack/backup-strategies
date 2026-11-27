@@ -28,6 +28,11 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      # helm-controller renders the charts with Helm 3, so they are rendered
+      # and tested with it here.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.21.2
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
@@ -68,6 +73,11 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      # helm-controller renders the charts with Helm 3, so they are rendered
+      # and tested with it here.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.21.2
       # The helm-unittest plugin embeds its own Helm, so its version is
       # pinned: a plugin release must not change test results.
       - name: Set up test toolchain
