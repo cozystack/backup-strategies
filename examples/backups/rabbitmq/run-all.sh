@@ -44,7 +44,7 @@ print_header "RabbitMQ definitions backup/restore demo (namespace: $NAMESPACE)"
 print_header "Step 00: Provision Bucket '${BUCKET_NAME}' in ${NAMESPACE}"
 kubectl -n "$NAMESPACE" apply -f "$SCRIPT_DIR/00-bucket.yaml"
 # 660s, above this generated release's 600s install timeout; see "Sizing an
-# HR-Ready budget" in docs/agents/e2e-testing.md.
+# HR-Ready budget" in cozystack's docs/agents/e2e-testing.md.
 wait_hr_ready "bucket-${BUCKET_NAME}" 660
 wait_for_field bucketclaims.objectstorage.k8s.io "bucket-${BUCKET_NAME}" \
     '{.status.bucketReady}' true "$NAMESPACE" 300
@@ -120,7 +120,7 @@ fi
 print_header "Step 02: Create the Rabbitmq strategy + BackupClass"
 # Reuse the image the platform's cozy-default-rabbitmq strategy runs, so the demo
 # Pod needs no package install at run time. Its presence also confirms the
-# platform default backups stack (backupstrategy-controller + CRDs) is installed,
+# platform default backups stack (backup-strategy-rabbitmq + CRDs) is installed,
 # without which the BackupJob below cannot reconcile at all.
 # Wait for it rather than read it once. The strategy is rendered behind a lookup
 # of the platform bucket, so it exists only once a Helm upgrade has run after
@@ -131,7 +131,7 @@ print_header "Step 02: Create the Rabbitmq strategy + BackupClass"
 log_substep "Waiting for the platform's cozy-default-rabbitmq strategy..."
 kubectl wait --for=create rabbitmqs.strategy.backups.cozystack.io/cozy-default-rabbitmq \
     --timeout=15m >/dev/null \
-    || { log_error "cozy-default-rabbitmq strategy did not appear: enable the platform default backups (backupstrategy-controller) before running this demo"; exit 1; }
+    || { log_error "cozy-default-rabbitmq strategy did not appear: enable the platform default backups (backup-strategy-rabbitmq) before running this demo"; exit 1; }
 CLIENT_IMAGE=$(kubectl get rabbitmqs.strategy.backups.cozystack.io cozy-default-rabbitmq \
     -o jsonpath='{.spec.template.spec.containers[?(@.name=="rabbitmq-backup")].image}')
 [[ -n "$CLIENT_IMAGE" ]] || { log_error "cozy-default-rabbitmq strategy has no rabbitmq-backup container image"; exit 1; }
@@ -143,7 +143,7 @@ kubectl apply -f "$SCRIPT_DIR/04-backupclass.yaml"
 log_step "Provisioning source RabbitMQ '$RABBITMQ_SRC_NAME'"
 kubectl -n "$NAMESPACE" apply -f "$SCRIPT_DIR/05-rabbitmq-src.yaml"
 # 660s, above this generated release's 600s install timeout; see "Sizing an
-# HR-Ready budget" in docs/agents/e2e-testing.md.
+# HR-Ready budget" in cozystack's docs/agents/e2e-testing.md.
 wait_hr_ready "$RABBITMQ_SRC_CR" 660
 wait_rabbitmq_ready "$RABBITMQ_SRC_CR" 600
 

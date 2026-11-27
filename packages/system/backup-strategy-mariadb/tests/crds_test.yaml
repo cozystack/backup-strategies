@@ -1,0 +1,38 @@
+suite: CRD of the MariaDB strategy
+
+templates:
+  - templates/crds.yaml
+
+release:
+  name: backup-strategy-mariadb
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "renders exactly one CRD, and it is the kind the chart's values describe"
+    # strategy.kind and strategy.resource in values.yaml are written by hand
+    # next to a generated CRD, and they feed --strategies, the ClusterRole and
+    # the BackupClass fragment. A second CRD here would be one more kind this
+    # release owns and no driver of this chart reconciles.
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: CustomResourceDefinition
+      - equal:
+          path: metadata.name
+          value: mariadbs.strategy.backups.cozystack.io
+      - equal:
+          path: spec.names.plural
+          value: mariadbs
+      - equal:
+          path: spec.names.kind
+          value: MariaDB
+
+  - it: "the CRD outlives the release"
+    # Deleting a CRD deletes every object of its kind, the Strategies an
+    # administrator wrote included, and strands the Backups of that kind
+    # without the driver that cleans up behind them.
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep

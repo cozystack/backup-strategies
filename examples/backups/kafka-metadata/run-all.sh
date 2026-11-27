@@ -21,7 +21,7 @@
 #
 # Runs in tenant-root: the numbered manifests pin that namespace and the system
 # bucket credentials live there; see 00-helpers.sh.
-# hack/e2e-chainsaw/kafka-metadata/ drives this file as kafka-3-metadata-roundtrip.
+# hack/e2e-chainsaw/backup-kafka-metadata/ drives this file as kafka-3-metadata-roundtrip.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,7 +48,7 @@ print_header "Step 05a: Derive the demo Kafka strategy '${STRATEGY_NAME}' + Back
 log_substep "Waiting for the platform's cozy-default-kafka strategy..."
 kubectl wait --for=create kafka.strategy.backups.cozystack.io/cozy-default-kafka \
     --timeout=15m >/dev/null \
-    || { log_error "cozy-default-kafka strategy did not appear: enable the platform default backups (backupstrategy-controller) before running this demo"; exit 1; }
+    || { log_error "cozy-default-kafka strategy did not appear: enable the platform default backups (backup-strategy-kafka) before running this demo"; exit 1; }
 
 # The shipped cozy-default-kafka advertises the platform's EXTERNAL S3 ingress,
 # which in-cluster Pods cannot resolve or TLS-validate in CI. Derive a demo

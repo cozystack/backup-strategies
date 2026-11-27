@@ -169,7 +169,7 @@ spec:
               memory: 128Mi
           securityContext:
             # Same field set as the platform's cozy-default-altinity strategy
-            # (packages/system/backupstrategy-controller/templates/strategy-altinity-default.yaml):
+            # (packages/system/backup-strategy-altinity/templates/strategy-altinity-default.yaml):
             # no privilege escalation, all caps dropped, default seccomp
             # profile, and runAsNonRoot deliberately left unset rather than
             # false — the Pod only runs curl and jq, and neither the platform

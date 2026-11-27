@@ -7,7 +7,7 @@
 
 load test_helper
 
-LIB=hack/e2e-chainsaw/clickhouse/system-bucket-shared-state.sh
+LIB=hack/e2e-chainsaw/backup-clickhouse/system-bucket-shared-state.sh
 HELPERS=examples/backups/clickhouse/00-helpers.sh
 
 setup() {
@@ -158,7 +158,7 @@ restore() {
     # When the step ceiling fires, Chainsaw kills the shell and the EXIT trap
     # of system-bucket-roundtrip.sh never runs; the step's finally still does.
     # Chainsaw runs a script's content with sh from the suite's directory.
-    suite=hack/e2e-chainsaw/clickhouse
+    suite=hack/e2e-chainsaw/backup-clickhouse
     finally=$(yq 'select(.metadata.name == "clickhouse-3-system-bucket-roundtrip")
         | .spec.steps[] | select(.name == "run") | .finally[]
         | select(.description == "restore the host CoreDNS and the S3 Ingress TLS Secret") | .script.content' \
@@ -177,7 +177,7 @@ restore() {
 # run's BackupJob. It is reclaimed by name, whether or not the BackupJob
 # recorded it in status.backupRef.
 @test "the round-trip reclaims its Backup by name before and after the run" {
-    suite=hack/e2e-chainsaw/clickhouse/chainsaw-test.yaml
+    suite=hack/e2e-chainsaw/backup-clickhouse/chainsaw-test.yaml
     test='select(.metadata.name == "clickhouse-3-system-bucket-roundtrip") | .spec.steps[]'
     calls="$STUB/calls"
     # Nothing is left over from an earlier run, and no BackupJob recorded a
@@ -210,7 +210,7 @@ STUBEOF
 # deleted there and nowhere earlier.
 @test "the Certificate's Secret is deleted after Chainsaw deletes the Certificate" {
     test='select(.metadata.name == "clickhouse-3-system-bucket-roundtrip") | .spec.steps[]'
-    suite=hack/e2e-chainsaw/clickhouse/chainsaw-test.yaml
+    suite=hack/e2e-chainsaw/backup-clickhouse/chainsaw-test.yaml
     applies=$(yq "$test | select(.name == \"create-certificate-and-probe\") | .try[] | select(has(\"apply\")) | .apply.file" "$suite")
     [ "$applies" = system-bucket-tls.yaml ] || {
         echo "step create-certificate-and-probe no longer applies system-bucket-tls.yaml alone: $applies" >&2
@@ -234,7 +234,7 @@ STUBEOF
 # each step cleanup, and a probe Pod whose `sleep` had ended never turns Ready
 # again, so the preconditions remove all three before the apply.
 @test "the preconditions remove the TLS objects and probe Pod a killed run left" {
-    suite=hack/e2e-chainsaw/clickhouse/chainsaw-test.yaml
+    suite=hack/e2e-chainsaw/backup-clickhouse/chainsaw-test.yaml
     test='select(.metadata.name == "clickhouse-3-system-bucket-roundtrip") | .spec.steps[]'
     calls="$STUB/calls"
     cat >"$STUB/kubectl" <<'STUBEOF'

@@ -1,0 +1,42 @@
+suite: endpoint scheme → the Velero BSL's s3Url (full URL)
+
+# The S3 endpoint is resolved by the "backupstrategy-controller.endpoint"
+# helper and shared by every driver: the Velero BackupStorageLocation wants a
+# full URL, scheme included.
+#
+# NOTE: the provisionBucket:true derivation (read the external ACME endpoint
+# from the COSI system Secret and force https://) uses `lookup`, which returns
+# nothing under `helm template` / helm-unittest. These offline tests therefore
+# exercise the FALLBACK path — where the helper returns
+# .Values.backupStorage.endpoint verbatim — which is exactly what runs on the
+# pre-reconcile first install and for external S3 (provisionBucket:false).
+
+templates:
+  - templates/velero-bsl.yaml
+
+release:
+  name: t
+  namespace: cozy-backup-controller
+
+set:
+  # a resolvable bucket name so the gated object renders at all
+  backupStorage.bucketNameOverride: test-bucket
+
+tests:
+  - it: "https endpoint: full URL reaches Velero"
+    set:
+      backupStorage.endpoint: https://s3.example.com:8333
+    asserts:
+      - equal:
+          path: spec.config.s3Url
+          value: https://s3.example.com:8333
+
+  - it: "external S3 (provisionBucket:false): endpoint is used verbatim (no derivation)"
+    set:
+      backupStorage.provisionBucket: false
+      backupStorage.bucketName: ext-bucket
+      backupStorage.endpoint: https://minio.example.internal:9000
+    asserts:
+      - equal:
+          path: spec.config.s3Url
+          value: https://minio.example.internal:9000

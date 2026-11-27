@@ -69,9 +69,7 @@ All variables come from `00-helpers.sh`:
 
 ## Prerequisites
 
-- Cozystack cluster with `backup-controller` and `backupstrategy-controller`
-  running, with the FoundationDB dispatch wired (see
-  `internal/backupcontroller/foundationdbstrategy_controller.go`).
+- Cozystack cluster with `backup-controller` and the FoundationDB strategy controller `backup-strategy-foundationdb` running (see `internal/backupcontroller/foundationdbstrategy_controller.go`).
 - `kubectl`, `jq`.
 - The `apps.foundationdb.org` CRDs installed by
   `packages/system/foundationdb-operator` (`FoundationDBCluster`,

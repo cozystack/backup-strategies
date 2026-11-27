@@ -52,4 +52,4 @@ Same-namespace flows are the supported path. Cross-tenant restores (target in `t
 
 ## Automated e2e
 
-The Chainsaw suite at `hack/e2e-chainsaw/mariadb/` drives this same `run-all.sh` as a second test (`mariadb-2-backup-roundtrip`), selected by Test-Impact Analysis whenever the mariadb app or the suite changes, and on every release cut. It runs in `tenant-root` against the in-cluster seaweedfs endpoint — the isolated e2e tenant cannot reach it across the Cilium egress policy, and the external ingress endpoint is an unroutable placeholder in the sandbox.
+The Chainsaw suite at `hack/e2e-chainsaw/backup-mariadb/` drives this same `run-all.sh` as `mariadb-2-backup-roundtrip`, nightly, against the newest Cozystack release. It runs in `tenant-root` against the in-cluster seaweedfs endpoint — the isolated e2e tenant cannot reach it across the Cilium egress policy, and the external ingress endpoint is an unroutable placeholder in the sandbox.

@@ -1,0 +1,227 @@
+name: Nightly E2E
+
+# Installs the newest Cozystack release in the container sandbox Cozystack's
+# own CI uses, replaces the backup strategy controller that release ships with
+# the charts of this repository, and runs the backup round-trips. The harness
+# (sandbox image, cluster bootstrap, install, Chainsaw runner, report
+# collection) is the release's own: this workflow adds the suites and the
+# strategies, and nothing else.
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      cozystack_ref:
+        description: Cozystack tag to install (default, the newest release)
+        required: false
+        default: ''
+      strategies_tag:
+        description: Tag of this repository's packages artifact to install
+        required: false
+        default: main
+      suites:
+        description: Space-separated Chainsaw suites to run (default, all of them)
+        required: false
+        default: ''
+
+concurrency:
+  group: nightly-e2e
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  STRATEGIES_URL: oci://ghcr.io/cozystack/backup-strategies/packages
+
+jobs:
+  e2e:
+    name: E2E against the newest Cozystack release
+    if: github.repository == 'cozystack/backup-strategies'
+    # Three 8 CPU / 24 GiB Talos nodes run as containers on the runner, which
+    # therefore has to be larger than their sum.
+    runs-on: oracle-vm-32cpu-128gb-x86-64
+    timeout-minutes: 600
+    steps:
+      - name: Checkout the strategies
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: strategies
+          persist-credentials: false
+
+      - name: Resolve the Cozystack release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.cozystack_ref }}
+        run: |
+          set -euo pipefail
+          tag="$REQUESTED"
+          if [ -z "$tag" ]; then
+            tag=$(gh api repos/cozystack/cozystack/releases/latest --jq .tag_name)
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Cozystack release under test: $tag" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout Cozystack
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: cozystack/cozystack
+          ref: ${{ steps.release.outputs.tag }}
+          path: cozystack
+          persist-credentials: false
+
+      - name: Set sandbox ID
+        run: echo "SANDBOX_NAME=cozy-e2e-sandbox-$(echo "${GITHUB_REPOSITORY}:${GITHUB_RUN_ID}" | sha256sum | cut -c1-10)" >> "$GITHUB_ENV"
+
+      # The sandbox copies this tree into /workspace when it starts, so the
+      # suites have to be in place first. They and the walkthroughs they run
+      # go to the paths the release keeps its own under; this repository, with
+      # the install script and the PackageSources, goes beside them.
+      - name: Prepare workspace
+        id: workspace
+        env:
+          REQUESTED_SUITES: ${{ inputs.suites }}
+        run: |
+          set -euo pipefail
+          work="/tmp/$SANDBOX_NAME"
+          rm -rf "$work"
+          cp -r cozystack "$work"
+          if [ ! -f "$work/hack/e2e-compose.yaml" ]; then
+            echo "::error title=nightly-e2e::this Cozystack release predates the container sandbox"
+            exit 1
+          fi
+          rm -rf "$work/examples/backups"
+          cp -r strategies/examples/backups "$work/examples/backups"
+          cp strategies/hack/e2e-chainsaw/_lib/* "$work/hack/e2e-chainsaw/_lib/"
+          suites=""
+          for dir in strategies/hack/e2e-chainsaw/backup-*/; do
+            suite=$(basename "$dir")
+            cp -r "$dir" "$work/hack/e2e-chainsaw/$suite"
+            suites="$suites $suite"
+          done
+          cp -r strategies "$work/_backup-strategies"
+          if [ -n "$REQUESTED_SUITES" ]; then
+            suites="$REQUESTED_SUITES"
+          fi
+          echo "suites=${suites# }" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare container-lane host
+        run: |
+          set -eu
+          for m in openvswitch zfs; do
+            grep -q "^${m} " /proc/modules && continue
+            if [ "${m}" = zfs ]; then
+              sudo apt-get update -qq
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zfsutils-linux
+            fi
+            sudo modprobe "${m}" || echo "${m}: modprobe failed"
+          done
+          missing=''
+          for m in openvswitch zfs; do
+            grep -q "^${m} " /proc/modules || missing="${missing} ${m}"
+          done
+          if [ -n "${missing}" ]; then
+            echo "::error title=container-lane host::kernel module(s) could not be loaded:${missing}"
+            exit 1
+          fi
+
+      # The only retried step: it has no product or test logic in it.
+      - name: Prepare environment
+        run: |
+          cd "/tmp/$SANDBOX_NAME"
+          attempt=0
+          until make SANDBOX_NAME="$SANDBOX_NAME" prepare-env-container; do
+            attempt=$((attempt + 1))
+            if [ $attempt -ge 3 ]; then
+              echo "Attempt $attempt failed, exiting..."
+              exit 1
+            fi
+            echo "Attempt $attempt failed, retrying..."
+            make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" delete-cluster-container || true
+          done
+
+      - name: Install Cozystack into sandbox
+        env:
+          COZY_APISERVER_ENDPOINT: https://192.168.123.11:6443
+          COZY_LINSTOR_DRBD_ENABLED: "false"
+          COZY_E2E_STORAGE_CLASS: local
+        run: |
+          cd "/tmp/$SANDBOX_NAME"
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" install-cozystack; then
+            echo "::group::Diagnostics: HelmRelease status"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -A -o wide 2>&1 | tail -100' || true
+            echo "::endgroup::"
+            echo "::group::Diagnostics: recent events"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get events -A --sort-by=.lastTimestamp 2>&1 | tail -50' || true
+            echo "::endgroup::"
+            exit 1
+          fi
+
+      - name: Install the strategies
+        env:
+          STRATEGIES_TAG: ${{ inputs.strategies_tag || 'main' }}
+        run: |
+          if ! docker exec \
+            --env STRATEGIES_URL="$STRATEGIES_URL" \
+            --env STRATEGIES_TAG="$STRATEGIES_TAG" \
+            "$SANDBOX_NAME" sh /workspace/_backup-strategies/hack/e2e-install-strategies.sh; then
+            echo "::group::Diagnostics: backup HelmReleases and Packages"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get hr -n cozy-backup-controller -o wide; kubectl get packages | grep -i backup; kubectl get pods -n cozy-backup-controller -o wide; kubectl get ocirepository -n cozy-system cozystack-backup-strategies -o yaml' || true
+            echo "::endgroup::"
+            exit 1
+          fi
+
+      - name: Run the backup round-trips
+        env:
+          COZY_E2E_STORAGE_CLASS: local
+          SUITES: ${{ steps.workspace.outputs.suites }}
+        run: |
+          cd "/tmp/$SANDBOX_NAME"
+          if ! make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" test-chainsaw CHAINSAW_SUITES="$SUITES"; then
+            echo "::group::Diagnostics: backup objects"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get backupjobs,restorejobs,backups -A -o wide; kubectl get backupclasses -o wide; kubectl get pods -n cozy-backup-controller -o wide' || true
+            echo "::endgroup::"
+            echo "::group::Diagnostics: recent events"
+            docker exec "$SANDBOX_NAME" sh -c 'kubectl get events -A --sort-by=.lastTimestamp 2>&1 | tail -50' || true
+            echo "::endgroup::"
+            exit 1
+          fi
+
+      - name: Collect chainsaw report
+        if: always()
+        run: |
+          mkdir -p "/tmp/$SANDBOX_NAME/_out"
+          docker cp "$SANDBOX_NAME":/workspace/hack/e2e-chainsaw/chainsaw-report.xml "/tmp/$SANDBOX_NAME/_out/chainsaw-report.xml" || true
+
+      - name: Upload chainsaw report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chainsaw-report
+          path: /tmp/${{ env.SANDBOX_NAME }}/_out/chainsaw-report.xml
+          if-no-files-found: ignore
+
+      - name: Collect report
+        if: always()
+        timeout-minutes: 30
+        continue-on-error: true
+        run: |
+          cd "/tmp/$SANDBOX_NAME"
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" collect-report || true
+
+      - name: Upload cozyreport
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cozyreport
+          path: /tmp/${{ env.SANDBOX_NAME }}/_out/cozyreport.tgz
+          if-no-files-found: ignore
+
+      - name: Tear down
+        if: always()
+        run: |
+          cd "/tmp/$SANDBOX_NAME" || exit 0
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" delete-cluster-container || true
+          make -C packages/core/testing SANDBOX_NAME="$SANDBOX_NAME" delete || true

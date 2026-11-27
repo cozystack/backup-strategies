@@ -1,0 +1,123 @@
+suite: RBAC of the base controller — the generic Job strategy and the one-per-cluster duties
+
+# The single controller's ClusterRole held every driver's permissions. Each
+# strategy chart now carries its own, and what stays here is what the Job
+# driver and the base duties need. The negatives name what moved out: a
+# rule restored here, or added to the shared library template, turns them
+# red.
+
+templates:
+  - templates/controller.yaml
+
+release:
+  name: backupstrategy-controller
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "ClusterRole, binding and ServiceAccount are the chart's own"
+    # The strategy charts are installed next to this one and these names are
+    # cluster-scoped: two charts rendering the same ClusterRole would
+    # overwrite each other's rules on every upgrade.
+    template: templates/controller.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: backups.cozystack.io:strategy-controller:job
+        documentSelector:
+          path: kind
+          value: ClusterRole
+      - equal:
+          path: roleRef.name
+          value: backups.cozystack.io:strategy-controller:job
+        documentSelector:
+          path: kind
+          value: ClusterRoleBinding
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: backupstrategy-controller
+              namespace: cozy-backup-controller
+        documentSelector:
+          path: kind
+          value: ClusterRoleBinding
+      - equal:
+          path: metadata.name
+          value: backupstrategy-controller
+        documentSelector:
+          path: kind
+          value: ServiceAccount
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: backupstrategy-controller
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: "ClusterRole reads exactly its own strategy kind (jobs)"
+    # The Strategies of the other kinds are read by their own charts'
+    # controllers; the single controller's read of all twelve is gone.
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["strategy.backups.cozystack.io"]
+            resources: ["jobs"]
+            verbs: ["get", "list", "watch"]
+      # Every rule of the strategy group, should a second one appear.
+      - equal:
+          path: rules[?(@.apiGroups[0]=="strategy.backups.cozystack.io")].resources
+          value: ["jobs"]
+      - notContains:
+          path: rules
+          any: true
+          content:
+            apiGroups: ["strategy.backups.cozystack.io"]
+            resources: ["cnpgs"]
+
+  - it: "least privilege: reads any application kind, creates Jobs without deleting them, and holds no operator's API"
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      # The Job strategy can be bound to any application kind, so the read is
+      # a wildcard, and it is the only one: resources and verbs both.
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps.cozystack.io"]
+            resources: ["*"]
+            verbs: ["get"]
+      - equal:
+          path: rules[?(@.resources[0]=="*")].apiGroups
+          value: ["apps.cozystack.io"]
+      - notExists:
+          path: rules[?(@.verbs[0]=="*")]
+      # A Job is removed with its owner, so no delete.
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["batch"]
+            resources: ["jobs"]
+            verbs: ["get", "list", "watch", "create"]
+      # The transitional BackupClass fragment an upgrade from the single
+      # controller leaves behind is deleted by --base-controller.
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["backups.cozystack.io"]
+            resources: ["backupclasses"]
+            verbs: ["delete"]
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="velero.io")]
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="kubevirt.io")]
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="postgresql.cnpg.io")]
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="k8s.mariadb.com")]

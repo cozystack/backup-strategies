@@ -1,0 +1,121 @@
+suite: DefaultObjectsGate wiring — the release the gate forces, and its RBAC
+
+# The default Strategy of this chart is rendered behind a `lookup` of the
+# platform bucket, so a fresh install renders it empty and helm-controller
+# never re-renders (unchanged chart + values, drift detection off) — the
+# skip is permanent. The controller's DefaultObjectsGate repairs that by
+# forcing a real Helm upgrade on THIS release, so the release coordinates
+# it is given must be this chart's own release, the class it reads must be
+# this chart's own fragment, and it must hold the verbs to do it.
+
+templates:
+  - templates/controller.yaml
+
+release:
+  name: backup-strategy-kafka
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "gate targets this chart's own HelmRelease and its own BackupClass fragment"
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      # Anchor: the negatives below address a container by index, and notContains
+      # passes whenever its path resolves to something without the forbidden
+      # content, a different container included.
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: controller
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAME
+            value: backup-strategy-kafka
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAMESPACE
+            value: cozy-backup-controller
+      # The fragment, not cozy-default: the check reads the objects this class
+      # routes to, and those of the other fragments are rendered by other
+      # releases, which forcing this one would never create.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_BACKUPCLASS
+            value: cozy-default-kafka
+      # This chart renders no BackupStorageLocation to look for.
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_VELERO_NAMESPACE
+      # Forcing the bucket release that renders the credentials Secret is the
+      # base controller's: one release, one controller stamping it.
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_CREDENTIALS_HELMRELEASE_NAME
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_CREDENTIALS_COSI_SECRET_NAME
+
+  - it: "reconcileDefaultObjects=false: the gate is fully unwired (main.go disables it on an empty release name)"
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      backupStorage.reconcileDefaultObjects: false
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: controller
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAME
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAMESPACE
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_BACKUPCLASS
+
+  - it: "ClusterRole grants get and patch on helmreleases (forceAt stamp)"
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["helm.toolkit.fluxcd.io"]
+            resources: ["helmreleases"]
+            verbs: ["get", "patch"]
+
+  - it: "reconcileDefaultObjects=false: the grant to stamp the release goes with the gate"
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    set:
+      backupStorage.reconcileDefaultObjects: false
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["helm.toolkit.fluxcd.io"]
+            resources: ["helmreleases"]
+            verbs: ["get", "patch"]

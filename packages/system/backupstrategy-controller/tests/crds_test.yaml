@@ -1,0 +1,37 @@
+suite: CRD of the Job strategy
+
+templates:
+  - templates/crds.yaml
+
+release:
+  name: backupstrategy-controller
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "renders exactly one CRD, and it is the kind the chart's values describe"
+    # The other eleven strategy CRDs moved to the strategy charts. One left
+    # behind here would be owned by two releases, and uninstalling either
+    # strategy chart or this one would fight over it.
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: CustomResourceDefinition
+      - equal:
+          path: metadata.name
+          value: jobs.strategy.backups.cozystack.io
+      - equal:
+          path: spec.names.plural
+          value: jobs
+      - equal:
+          path: spec.names.kind
+          value: Job
+
+  - it: "the CRD outlives the release"
+    # Deleting a CRD deletes every object of its kind, the Strategies an
+    # administrator wrote included, and strands the Backups of that kind
+    # without the driver that cleans up behind them.
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep

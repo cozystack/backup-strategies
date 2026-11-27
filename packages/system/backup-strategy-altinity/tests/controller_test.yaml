@@ -1,0 +1,32 @@
+suite: controller of the Altinity strategy — the driver it runs
+
+templates:
+  - templates/controller.yaml
+
+release:
+  name: backup-strategy-altinity
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "runs the Altinity driver only: --strategies=Altinity, without the one-per-cluster duties"
+    # An empty --strategies runs every driver, under a ClusterRole that covers
+    # one. --base-controller belongs to the backupstrategy-controller chart:
+    # a second holder would race it over the leftovers of the single
+    # controller.
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      # Anchor: the negatives below address a container by index, and notContains
+      # passes whenever its path resolves to something without the forbidden
+      # content, a different container included.
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: controller
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --strategies=Altinity
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --base-controller

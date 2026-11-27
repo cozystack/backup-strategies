@@ -90,9 +90,7 @@ All variables come from `00-helpers.sh`:
 
 ## Prerequisites
 
-- Cozystack cluster with `backup-controller` and `backupstrategy-controller`
-  running, with the Etcd dispatch wired (see
-  `internal/backupcontroller/etcdstrategy_controller.go`).
+- Cozystack cluster with `backup-controller` and the Etcd strategy controller `backup-strategy-etcd` running (see `internal/backupcontroller/etcdstrategy_controller.go`).
 - `kubectl`, `jq`.
 - The `etcd-operator.cozystack.io` CRDs installed by
   `packages/system/etcd-operator-crds`. The Cozystack flow specifically depends
@@ -117,7 +115,7 @@ All variables come from `00-helpers.sh`:
   override it by setting `ETCD_REGION` in your shell before sourcing
   `00-helpers.sh` if you point the demo at a non-SeaweedFS endpoint
   whose region differs.
-- Step 05 only verifies the happy path. Edge cases (stuck HR resume, failed bootstrap, mid-restore controller crash) belong in the etcd Chainsaw suite at `hack/e2e-chainsaw/etcd/`.
+- Step 05 only verifies the happy path. Edge cases (stuck HR resume, failed bootstrap, mid-restore controller crash) belong in the etcd Chainsaw suite at `hack/e2e-chainsaw/backup-etcd/`.
 - The destructive in-place flow deletes the `EtcdCluster` (and the
   operator drops the member PVCs alongside it). All client traffic to
   etcd is unavailable for the duration of the restore. Plan a window.

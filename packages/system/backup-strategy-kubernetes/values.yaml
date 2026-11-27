@@ -1,0 +1,64 @@
+strategy:
+  kind: Kubernetes
+  resource: kubernetes
+  name: backup-strategy-kubernetes
+  # The chart's bindings are a fragment of this BackupClass.
+  class: cozy-default
+  backupClass: cozy-default-kubernetes
+  bindings:
+  - application: Kubernetes
+    strategy: cozy-default-kubernetes
+backupStrategyController:
+  image: "ghcr.io/cozystack/backup-strategies/backupstrategy-controller:latest"
+  # kubernetesBackupClientImage is rendered into the Kubernetes strategy Pod,
+  # which dumps a tenant cluster's etcd prefix with etcdctl and moves it to S3
+  # with curl. Built from images/kubernetes-backup/; `make image` re-digests it.
+  kubernetesBackupClientImage: "ghcr.io/cozystack/backup-strategies/kubernetes-backup:latest"
+  # kubernetesBackupActiveDeadlineSeconds bounds one etcd dump/restore Job.
+  kubernetesBackupActiveDeadlineSeconds: 3600
+  # kubernetesBackupResources sizes the Kubernetes strategy Pod. The dump is held
+  # in ephemeral storage while it moves and jq reads it into memory, so a
+  # cluster with a large etcd prefix needs more of both.
+  kubernetesBackupResources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+      ephemeral-storage: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+      ephemeral-storage: 2Gi
+  replicas: 2
+  debug: false
+  metrics:
+    enabled: true
+    bindAddress: ":8443"
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+# backupStorage locates the platform bucket the default Strategy object of this
+# chart writes to. The bucket and its credentials Secret are created by the
+# backupstrategy-controller chart, whose values.yaml documents every key; the
+# two charts must be given the same values.
+backupStorage:
+  provisionBucket: true
+  namespace: tenant-root
+  bucketName: cozy-backups
+  bucketNameOverride: ""
+  endpoint: http://seaweedfs-s3.tenant-root.svc.cozy.local:8333
+  region: us-east-1
+  forcePathStyle: true
+  systemSecretName: bucket-cozy-backups-system-credentials
+  endpointCASecretName: ""
+  insecureSkipTLSVerify: false
+  reconcileDefaultObjects: true
+# velero.bslEnabled must match the Velero strategy chart: the tenant cluster's
+# workloads are backed up through the cozy-default BackupStorageLocation that
+# chart renders, so without it no default Strategy is rendered here either.
+velero:
+  bslEnabled: true
+  namespace: cozy-velero

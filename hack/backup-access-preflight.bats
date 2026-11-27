@@ -261,11 +261,11 @@ load test_helper
 
 @test "the five preflight-wired Chainsaw backup roundtrips enable the E2E preflight" {
     for file in \
-        hack/e2e-chainsaw/postgres/chainsaw-test.yaml \
-        hack/e2e-chainsaw/mariadb/chainsaw-test.yaml \
-        hack/e2e-chainsaw/mongodb/chainsaw-test.yaml \
-        hack/e2e-chainsaw/clickhouse/chainsaw-test.yaml \
-        hack/e2e-chainsaw/kafka/chainsaw-test.yaml; do
+        hack/e2e-chainsaw/backup-postgres/chainsaw-test.yaml \
+        hack/e2e-chainsaw/backup-mariadb/chainsaw-test.yaml \
+        hack/e2e-chainsaw/backup-mongodb/chainsaw-test.yaml \
+        hack/e2e-chainsaw/backup-clickhouse/chainsaw-test.yaml \
+        hack/e2e-chainsaw/backup-kafka/chainsaw-test.yaml; do
         grep -q 'COZY_E2E_BACKUP_PREFLIGHT=1' "$file" || {
             echo "$file does not enable the backup access preflight" >&2
             exit 1

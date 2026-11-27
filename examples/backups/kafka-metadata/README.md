@@ -14,7 +14,7 @@ Restore is additive at the topic-set level — it recreates absent topics and (r
 
 ## Prerequisites
 
-The platform default backups stack must be installed: the `backupstrategy-controller`, the `cozy-backups` bucket it provisions, and the `cozy-default-kafka` strategy it ships (the demo strategy is derived from it and reuses its bucket coordinates + the controller-projected `cozy-backups-creds`). No demo `Bucket` is created. Set `S3_ENDPOINT` to reach an in-cluster, TLS-verifiable endpoint when the advertised external ingress is not routable (CI uses `https://seaweedfs-s3.tenant-root.svc:8333`, and `run-all.sh` copies the self-signed seaweedfs CA so `curl` verifies it); leave it unset on a cluster whose external S3 endpoint resolves and uses a public CA.
+The platform default backups stack must be installed: the `backupstrategy-controller` with the `cozy-backups` bucket it provisions, and the `backup-strategy-kafka` controller with the `cozy-default-kafka` strategy it ships (the demo strategy is derived from it and reuses its bucket coordinates + the controller-projected `cozy-backups-creds`). No demo `Bucket` is created. Set `S3_ENDPOINT` to reach an in-cluster, TLS-verifiable endpoint when the advertised external ingress is not routable (CI uses `https://seaweedfs-s3.tenant-root.svc:8333`, and `run-all.sh` copies the self-signed seaweedfs CA so `curl` verifies it); leave it unset on a cluster whose external S3 endpoint resolves and uses a public CA.
 
 ## Flow
 

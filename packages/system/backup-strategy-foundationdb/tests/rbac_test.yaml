@@ -1,0 +1,121 @@
+suite: RBAC of the FoundationDB strategy controller — its own strategy kind and its own driver's needs
+
+# Each strategy chart runs its controller under its own ServiceAccount, so a
+# driver reaches only what that driver needs. The negatives name what a
+# sibling driver holds: a rule copied here from another chart's _rules.tpl,
+# or moved into the shared library template, turns them red.
+
+templates:
+  - templates/controller.yaml
+
+release:
+  name: backup-strategy-foundationdb
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "ClusterRole, binding and ServiceAccount are the chart's own"
+    # The strategy charts are installed side by side and these names are
+    # cluster-scoped: two charts rendering the same ClusterRole would
+    # overwrite each other's rules on every upgrade, and a binding to a
+    # shared ServiceAccount would pool the permissions the split separates.
+    template: templates/controller.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: backups.cozystack.io:strategy-controller:foundationdb
+        documentSelector:
+          path: kind
+          value: ClusterRole
+      - equal:
+          path: roleRef.name
+          value: backups.cozystack.io:strategy-controller:foundationdb
+        documentSelector:
+          path: kind
+          value: ClusterRoleBinding
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: backup-strategy-foundationdb
+              namespace: cozy-backup-controller
+        documentSelector:
+          path: kind
+          value: ClusterRoleBinding
+      - equal:
+          path: metadata.name
+          value: backup-strategy-foundationdb
+        documentSelector:
+          path: kind
+          value: ServiceAccount
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: backup-strategy-foundationdb
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: "ClusterRole reads exactly its own strategy kind (foundationdbs)"
+    # The cache of this controller watches one strategy kind; a Strategy of
+    # another kind is another chart's to read.
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["strategy.backups.cozystack.io"]
+            resources: ["foundationdbs"]
+            verbs: ["get", "list", "watch"]
+      # Every rule of the strategy group, should a second one appear.
+      - equal:
+          path: rules[?(@.apiGroups[0]=="strategy.backups.cozystack.io")].resources
+          value: ["foundationdbs"]
+      - notContains:
+          path: rules
+          any: true
+          content:
+            apiGroups: ["strategy.backups.cozystack.io"]
+            resources: ["etcds"]
+
+  - it: "least privilege: reads the cluster, creates backups and restores; no Flux, batch or Velero access"
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps.foundationdb.org"]
+            resources: ["foundationdbclusters"]
+            verbs: ["get", "list", "watch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps.foundationdb.org"]
+            resources: ["foundationdbbackups"]
+            verbs: ["get", "list", "watch", "create", "patch"]
+      # No restore here suspends a release: the only Flux grant is the one
+      # the default-objects check stamps its own release with.
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="helm.toolkit.fluxcd.io" && @.verbs[0]!="get")]
+      - notContains:
+          path: rules
+          any: true
+          content:
+            apiGroups: ["helm.toolkit.fluxcd.io"]
+            verbs: ["get", "update", "patch"]
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="batch")]
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="velero.io")]
+      # Reading every application kind belongs to the generic Job strategy of the
+      # base chart alone; a driver bound to fixed kinds names them.
+      - notExists:
+          path: rules[?(@.resources[0]=="*")]
+      # Deleting BackupClasses is a one-per-cluster duty of the base controller.
+      - notContains:
+          path: rules[?(@.resources[0]=="backupclasses")].verbs
+          content: delete

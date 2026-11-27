@@ -14,7 +14,7 @@
 # through S3 into the restored copy.
 #
 # Override NAMESPACE / endpoint / CA via the environment; see 00-helpers.sh.
-# hack/e2e-chainsaw/postgres/ drives this file as postgres-2-backup-roundtrip.
+# hack/e2e-chainsaw/backup-postgres/ drives this file as postgres-2-backup-roundtrip.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,7 +40,7 @@ subst() {
 print_header "Step 00: Provision Bucket '${BUCKET_NAME}' in ${NAMESPACE}"
 kubectl -n "$NAMESPACE" apply -f "$SCRIPT_DIR/00-bucket.yaml"
 # 660s, above this generated release's 600s install timeout; see "Sizing an
-# HR-Ready budget" in docs/agents/e2e-testing.md.
+# HR-Ready budget" in cozystack's docs/agents/e2e-testing.md.
 wait_hr_ready "bucket-${BUCKET_NAME}" 660
 wait_for_field bucketclaims.objectstorage.k8s.io "bucket-${BUCKET_NAME}" \
     '{.status.bucketReady}' true "$NAMESPACE" 300
@@ -127,7 +127,7 @@ materialise_backup_secrets "$PG_SRC_NAME"
 print_header "Step 05b: Deploy source Postgres '${PG_SRC_NAME}' and wait for it to be healthy"
 subst 05-postgres-src.yaml | kubectl -n "$NAMESPACE" apply -f -
 # 660s, above this generated release's 600s install timeout; see "Sizing an
-# HR-Ready budget" in docs/agents/e2e-testing.md.
+# HR-Ready budget" in cozystack's docs/agents/e2e-testing.md.
 wait_hr_ready "postgres-${PG_SRC_NAME}" 660
 wait_for_field clusters.postgresql.cnpg.io "$PG_SRC_CLUSTER" \
     '{.status.phase}' 'Cluster in healthy state' "$NAMESPACE" 360

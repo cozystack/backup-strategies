@@ -38,6 +38,7 @@ var gateGVKs = []schema.GroupVersionKind{
 	{Group: strategyAPIGroup, Version: "v1alpha1", Kind: "Altinity"},
 	{Group: strategyAPIGroup, Version: "v1alpha1", Kind: "Velero"},
 	{Group: strategyAPIGroup, Version: "v1alpha1", Kind: "Kubernetes"},
+	{Group: strategyAPIGroup, Version: "v1alpha1", Kind: "FoundationDB"},
 	{Group: "velero.io", Version: "v1", Kind: "BackupStorageLocation"},
 	{Group: "helm.toolkit.fluxcd.io", Version: "v2", Kind: "HelmRelease"},
 }
@@ -305,6 +306,31 @@ func TestCheckForcesWhenObjectsMissing(t *testing.T) {
 	}
 	if forceAt != requestedAt {
 		t.Errorf("forceAt (%q) and requestedAt (%q) must carry the same stamp", forceAt, requestedAt)
+	}
+}
+
+// TestCheckCoversStrategiesNoClassBinds: a chart whose default Strategy is
+// bound by no BackupClass names it to the gate directly, and without a class
+// name the gate must not fail on reading one.
+func TestCheckCoversStrategiesNoClassBinds(t *testing.T) {
+	g, dyn := newGate(t, []client.Object{sourceSecret("bucket-1a2b")}, helmReleaseObject())
+	g.BackupClassName = ""
+	g.VeleroNamespace = ""
+	g.Strategies = []corev1.TypedLocalObjectReference{{
+		APIGroup: new(strategyAPIGroup),
+		Kind:     "FoundationDB",
+		Name:     "cozy-default-foundationdb",
+	}}
+
+	missing, forced, err := g.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !forced || len(missing) != 1 || missing[0] != "FoundationDB/cozy-default-foundationdb" {
+		t.Fatalf("missing = %v, forced = %v; want the one named Strategy and a forced upgrade", missing, forced)
+	}
+	if ann := forceAnnotations(t, dyn); ann["reconcile.fluxcd.io/forceAt"] == "" {
+		t.Errorf("reconcile.fluxcd.io/forceAt not set: %v", ann)
 	}
 }
 

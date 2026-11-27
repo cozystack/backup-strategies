@@ -6,7 +6,7 @@ The spotahome operator ships no backup CRD, so the `strategy.backups.cozystack.i
 
 ## Prerequisites
 
-- A Cozystack cluster with the `backupstrategy-controller` running and its system bucket provisioned, so `cozy-default` (and the `cozy-default-redis` strategy) are present and the controller can project `cozy-backups-creds` into the app namespace.
+- A Cozystack cluster with the `backupstrategy-controller` and `backup-strategy-redis` controllers running and the system bucket provisioned, so `cozy-default` (and the `cozy-default-redis` strategy) are present and the controller can project `cozy-backups-creds` into the app namespace.
 - `kubectl` pointed at the cluster; the tenant namespace defaults to `tenant-test` (override with `NAMESPACE`).
 
 ## Run

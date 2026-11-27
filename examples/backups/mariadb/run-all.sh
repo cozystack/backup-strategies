@@ -20,7 +20,7 @@
 # controller tests.
 #
 # Override NAMESPACE / endpoint / CA via the environment; see 00-helpers.sh.
-# hack/e2e-chainsaw/mariadb/ drives this file as mariadb-2-backup-roundtrip.
+# hack/e2e-chainsaw/backup-mariadb/ drives this file as mariadb-2-backup-roundtrip.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,7 +49,7 @@ wait_app_grant_ready() {
 print_header "Step 00: Provision Bucket '${BUCKET_NAME}' in ${NAMESPACE}"
 kubectl -n "$NAMESPACE" apply -f "$SCRIPT_DIR/00-bucket.yaml"
 # 660s, above this generated release's 600s install timeout; see "Sizing an
-# HR-Ready budget" in docs/agents/e2e-testing.md.
+# HR-Ready budget" in cozystack's docs/agents/e2e-testing.md.
 wait_hr_ready "bucket-${BUCKET_NAME}" 660
 wait_for_field bucketclaims.objectstorage.k8s.io "bucket-${BUCKET_NAME}" \
     '{.status.bucketReady}' true "$NAMESPACE" 300
@@ -138,10 +138,10 @@ materialise_backup_secrets "$MARIADB_SRC_NAME"
 print_header "Step 05b: Deploy source MariaDB '${MARIADB_SRC_NAME}' and wait for it to be healthy"
 subst 05-mariadb-src.yaml | kubectl -n "$NAMESPACE" apply -f -
 # 660s, above this generated release's 600s install timeout; see "Sizing an
-# HR-Ready budget" in docs/agents/e2e-testing.md. hack/mariadb-first-boot-waits.bats
-# derives the floor and holds the Chainsaw op in
-# hack/e2e-chainsaw/mariadb/chainsaw-test.yaml against this wait: raise one,
-# raise both.
+# HR-Ready budget" in cozystack's docs/agents/e2e-testing.md.
+# hack/mariadb-first-boot-waits.bats holds the Chainsaw op in
+# hack/e2e-chainsaw/backup-mariadb/chainsaw-test.yaml against this wait: raise
+# one, raise both.
 wait_hr_ready "mariadb-${MARIADB_SRC_NAME}" 660
 wait_for_field mariadbs.k8s.mariadb.com "$MARIADB_SRC_CR" \
     '{.status.conditions[?(@.type=="Ready")].status}' True "$NAMESPACE" 600

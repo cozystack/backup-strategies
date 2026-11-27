@@ -3,25 +3,23 @@ suite: forcePathStyle — one normalised boolean for every consumer
 # backupStorage.forcePathStyle reaches drivers that read it differently: the
 # controller and Velero parse it with strconv.ParseBool, the etcd and MongoDB
 # strategies write it into a boolean field Helm decodes as YAML 1.1, and the
-# Kafka and RabbitMQ scripts compare the string with "false". The chart accepts
-# the spellings of both strconv.ParseBool and YAML 1.1, hands each consumer
-# "true" or "false", and refuses anything else, so a spelling cannot mean path
-# style to one driver and not to another.
+# Kafka and RabbitMQ scripts compare the string with "false". The helper
+# shared by every chart accepts the spellings of both strconv.ParseBool and
+# YAML 1.1, hands each consumer "true" or "false", and refuses anything else,
+# so a spelling cannot mean path style to one driver and not to another.
+#
+# This suite walks every accepted spelling through the controller, which
+# every chart renders from the same library template. What the Strategy
+# objects and the Velero BSL receive is pinned next to them, in
+# tests/force_path_style_test.yaml of the etcd, MongoDB, Kafka, RabbitMQ and
+# Velero strategy charts.
 
 templates:
-  - templates/deployment.yaml
-  - templates/strategy-etcd-default.yaml
-  - templates/strategy-mongodb-default.yaml
-  - templates/strategy-kafka-default.yaml
-  - templates/strategy-rabbitmq-default.yaml
-  - templates/velero-bsl.yaml
+  - templates/controller.yaml
 
 release:
   name: t
   namespace: cozy-backup-controller
-
-set:
-  backupStorage.bucketNameOverride: test-bucket
 
 tests:
   - it: "forcePathStyle '1' reaches the controller as true"
@@ -33,7 +31,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 't' reaches the controller as true"
     set:
@@ -44,9 +45,12 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
-  - it: "forcePathStyle 'T' reaches every consumer as true"
+  - it: "forcePathStyle 'T' reaches the controller as true"
     set:
       backupStorage.forcePathStyle: "T"
     asserts:
@@ -55,31 +59,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
-      - equal:
-          path: spec.template.destination.s3.forcePathStyle
-          value: true
-        template: templates/strategy-etcd-default.yaml
-      - equal:
-          path: spec.template.s3.forcePathStyle
-          value: true
-        template: templates/strategy-mongodb-default.yaml
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: S3_FORCE_PATH_STYLE
-            value: "true"
-        template: templates/strategy-kafka-default.yaml
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: S3_FORCE_PATH_STYLE
-            value: "true"
-        template: templates/strategy-rabbitmq-default.yaml
-      - equal:
-          path: spec.config.s3ForcePathStyle
-          value: "true"
-        template: templates/velero-bsl.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'true' reaches the controller as true"
     set:
@@ -90,7 +73,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'True' reaches the controller as true"
     set:
@@ -101,7 +87,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'TRUE' reaches the controller as true"
     set:
@@ -112,7 +101,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'y' reaches the controller as true"
     set:
@@ -123,7 +115,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'Y' reaches the controller as true"
     set:
@@ -134,9 +129,12 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
-  - it: "forcePathStyle 'yes' reaches every consumer as true"
+  - it: "forcePathStyle 'yes' reaches the controller as true"
     set:
       backupStorage.forcePathStyle: "yes"
     asserts:
@@ -145,31 +143,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
-      - equal:
-          path: spec.template.destination.s3.forcePathStyle
-          value: true
-        template: templates/strategy-etcd-default.yaml
-      - equal:
-          path: spec.template.s3.forcePathStyle
-          value: true
-        template: templates/strategy-mongodb-default.yaml
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: S3_FORCE_PATH_STYLE
-            value: "true"
-        template: templates/strategy-kafka-default.yaml
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: S3_FORCE_PATH_STYLE
-            value: "true"
-        template: templates/strategy-rabbitmq-default.yaml
-      - equal:
-          path: spec.config.s3ForcePathStyle
-          value: "true"
-        template: templates/velero-bsl.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'Yes' reaches the controller as true"
     set:
@@ -180,7 +157,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'YES' reaches the controller as true"
     set:
@@ -191,7 +171,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'on' reaches the controller as true"
     set:
@@ -202,7 +185,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'On' reaches the controller as true"
     set:
@@ -213,7 +199,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'ON' reaches the controller as true"
     set:
@@ -224,7 +213,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle '0' reaches the controller as false"
     set:
@@ -235,7 +227,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'f' reaches the controller as false"
     set:
@@ -246,7 +241,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'F' reaches the controller as false"
     set:
@@ -257,7 +255,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'false' reaches the controller as false"
     set:
@@ -268,9 +269,12 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
-  - it: "forcePathStyle 'False' reaches every consumer as false"
+  - it: "forcePathStyle 'False' reaches the controller as false"
     set:
       backupStorage.forcePathStyle: "False"
     asserts:
@@ -279,31 +283,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
-      - equal:
-          path: spec.template.destination.s3.forcePathStyle
-          value: false
-        template: templates/strategy-etcd-default.yaml
-      - equal:
-          path: spec.template.s3.forcePathStyle
-          value: false
-        template: templates/strategy-mongodb-default.yaml
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: S3_FORCE_PATH_STYLE
-            value: "false"
-        template: templates/strategy-kafka-default.yaml
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: S3_FORCE_PATH_STYLE
-            value: "false"
-        template: templates/strategy-rabbitmq-default.yaml
-      - equal:
-          path: spec.config.s3ForcePathStyle
-          value: "false"
-        template: templates/velero-bsl.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'FALSE' reaches the controller as false"
     set:
@@ -314,7 +297,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'n' reaches the controller as false"
     set:
@@ -325,7 +311,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'N' reaches the controller as false"
     set:
@@ -336,7 +325,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'no' reaches the controller as false"
     set:
@@ -347,7 +339,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'No' reaches the controller as false"
     set:
@@ -358,7 +353,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'NO' reaches the controller as false"
     set:
@@ -369,9 +367,12 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
-  - it: "forcePathStyle 'off' reaches every consumer as false"
+  - it: "forcePathStyle 'off' reaches the controller as false"
     set:
       backupStorage.forcePathStyle: "off"
     asserts:
@@ -380,31 +381,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
-      - equal:
-          path: spec.template.destination.s3.forcePathStyle
-          value: false
-        template: templates/strategy-etcd-default.yaml
-      - equal:
-          path: spec.template.s3.forcePathStyle
-          value: false
-        template: templates/strategy-mongodb-default.yaml
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: S3_FORCE_PATH_STYLE
-            value: "false"
-        template: templates/strategy-kafka-default.yaml
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: S3_FORCE_PATH_STYLE
-            value: "false"
-        template: templates/strategy-rabbitmq-default.yaml
-      - equal:
-          path: spec.config.s3ForcePathStyle
-          value: "false"
-        template: templates/velero-bsl.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'Off' reaches the controller as false"
     set:
@@ -415,7 +395,10 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   - it: "forcePathStyle 'OFF' reaches the controller as false"
     set:
@@ -426,47 +409,25 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "false"
-        template: templates/deployment.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
-  - it: "forcePathStyle as a YAML boolean (the default) reaches every consumer as true"
+  - it: "forcePathStyle as a YAML boolean (the default) reaches the controller as true"
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: "true"
-        template: templates/deployment.yaml
-      - equal:
-          path: spec.template.destination.s3.forcePathStyle
-          value: true
-        template: templates/strategy-etcd-default.yaml
-
-  - it: "forcePathStyle as a YAML boolean false reaches the scripts as false"
-    set:
-      backupStorage.forcePathStyle: false
-    asserts:
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: S3_FORCE_PATH_STYLE
-            value: "false"
-        template: templates/strategy-kafka-default.yaml
-      - equal:
-          path: spec.template.s3.forcePathStyle
-          value: false
-        template: templates/strategy-mongodb-default.yaml
-
-  - it: "forcePathStyle as the number 1 reaches the boolean fields as true"
-    set:
-      backupStorage.forcePathStyle: 1
-    asserts:
-      - equal:
-          path: spec.template.destination.s3.forcePathStyle
-          value: true
-        template: templates/strategy-etcd-default.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
   # Unset leaves each driver its own default, as before.
-  - it: "forcePathStyle null stays unset for every consumer"
+  - it: "forcePathStyle null stays unset for the controller"
     set:
       backupStorage.forcePathStyle: null
     asserts:
@@ -475,17 +436,12 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: ""
-        template: templates/deployment.yaml
-      - equal:
-          path: spec.template.destination.s3.forcePathStyle
-          value: null
-        template: templates/strategy-etcd-default.yaml
-      - equal:
-          path: spec.template.s3.forcePathStyle
-          value: null
-        template: templates/strategy-mongodb-default.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
 
-  - it: "forcePathStyle empty stays unset for every consumer"
+  - it: "forcePathStyle empty stays unset for the controller"
     set:
       backupStorage.forcePathStyle: ""
     asserts:
@@ -494,8 +450,7 @@ tests:
           content:
             name: BACKUP_STORAGE_FORCE_PATH_STYLE
             value: ""
-        template: templates/deployment.yaml
-      - equal:
-          path: spec.template.destination.s3.forcePathStyle
-          value: null
-        template: templates/strategy-etcd-default.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml

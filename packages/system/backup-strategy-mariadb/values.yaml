@@ -1,0 +1,40 @@
+strategy:
+  kind: MariaDB
+  resource: mariadbs
+  name: backup-strategy-mariadb
+  # The chart's bindings are a fragment of this BackupClass.
+  class: cozy-default
+  backupClass: cozy-default-mariadb
+  bindings:
+  - application: MariaDB
+    strategy: cozy-default-mariadb
+backupStrategyController:
+  image: "ghcr.io/cozystack/backup-strategies/backupstrategy-controller:latest"
+  replicas: 2
+  debug: false
+  metrics:
+    enabled: true
+    bindAddress: ":8443"
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+# backupStorage locates the platform bucket the default Strategy object of this
+# chart writes to. The bucket and its credentials Secret are created by the
+# backupstrategy-controller chart, whose values.yaml documents every key; the
+# two charts must be given the same values.
+backupStorage:
+  provisionBucket: true
+  namespace: tenant-root
+  bucketName: cozy-backups
+  bucketNameOverride: ""
+  endpoint: http://seaweedfs-s3.tenant-root.svc.cozy.local:8333
+  region: us-east-1
+  forcePathStyle: true
+  systemSecretName: bucket-cozy-backups-system-credentials
+  endpointCASecretName: ""
+  insecureSkipTLSVerify: false
+  reconcileDefaultObjects: true
