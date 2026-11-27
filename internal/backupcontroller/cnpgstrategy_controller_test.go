@@ -32,9 +32,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
-	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/backup-strategies/internal/backupcontroller/cnpgtypes"
 	"github.com/cozystack/backup-strategies/internal/backupcontroller/postgresapp"
+	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
 
 func TestCNPGClusterNameForApp(t *testing.T) {

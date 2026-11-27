@@ -17,8 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
-	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/backup-strategies/internal/backupcontroller/cnpgtypes"
+	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
 
 func newSizedBarmanObjectStore() *strategyv1alpha1.BarmanObjectStoreTemplate {

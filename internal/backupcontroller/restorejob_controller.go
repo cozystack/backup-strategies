@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
+	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,12 +29,34 @@ import (
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 )
 
+// restoreJobFinalizer is the finalizer every RestoreJob carried while one
+// controller ran every driver. A RestoreJob's driver is only known through
+// the Backup it references, which can be deleted first, so each driver now
+// puts its own finalizer on the jobs it claims and replaces this one where
+// it finds it.
 const restoreJobFinalizer = "backups.cozystack.io/cleanup"
+
+// unattributedRestoreGrace is how long the base controller leaves the shared
+// finalizer on a deleted RestoreJob whose driver cannot be told, so that the
+// Velero driver, if it runs, reaps a stray Velero Restore first.
+const unattributedRestoreGrace = time.Minute
+
+func restoreJobFinalizerFor(kind string) string {
+	return strategyv1alpha1.GroupVersion.Group + "/" + strings.ToLower(kind)
+}
 
 // RestoreJobReconciler reconciles RestoreJob objects.
 // It routes RestoreJobs to strategy-specific handlers based on the strategy
 // referenced in the Backup that the RestoreJob is restoring from.
 type RestoreJobReconciler struct {
+	// Kinds lists the strategy kinds this process runs; nil runs every
+	// driver.
+	Kinds []string
+	// ReleaseUnattributed makes this process remove the shared finalizer
+	// from a deleted RestoreJob that no driver can be found for. Exactly one
+	// process, the base controller, sets it.
+	ReleaseUnattributed bool
+
 	client.Client
 	dynamic.Interface
 	meta.RESTMapper
@@ -79,36 +102,42 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
-	// Handle deletion: dispatch cleanup by strategy. The Velero strategy
-	// owns side-state (Velero Restore + ConfigMap in cozy-velero); the CNPG
-	// and Job strategies own no namespaced artifacts that survive RestoreJob
-	// deletion, so their cleanup is a no-op. Reading the referenced Backup
-	// to identify the strategy is best-effort - a missing/unreadable Backup
-	// must not block finalizer removal, otherwise the RestoreJob would be
-	// stuck in Terminating forever.
 	if !restoreJob.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(restoreJob, restoreJobFinalizer) {
-			r.cleanupOnDelete(ctx, restoreJob)
-			controllerutil.RemoveFinalizer(restoreJob, restoreJobFinalizer)
-			if err := r.Update(ctx, restoreJob); err != nil {
-				return ctrl.Result{}, err
-			}
-			logger.V(1).Info("removed finalizer and cleaned up strategy-owned side state", "restoreJob", restoreJob.Name)
+		return r.reconcileDelete(ctx, restoreJob)
+	}
+
+	// Only the Backup says which driver a restore belongs to.
+	backup := &backupsv1alpha1.Backup{}
+	backupKey := types.NamespacedName{Namespace: req.Namespace, Name: restoreJob.Spec.BackupRef.Name}
+	if err := r.Get(ctx, backupKey, backup); err != nil {
+		if !r.claimed(restoreJob) {
+			// Not attributable to any driver: the core controller's
+			// dispatcher fails a RestoreJob whose Backup does not exist.
+			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
+		if restoreJobFinished(restoreJob) {
+			return ctrl.Result{}, nil
+		}
+		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to get Backup: %v", err))
+	}
+
+	drv, ok := enabledDriver(r.Kinds, backup.Spec.StrategyRef.APIGroup, backup.Spec.StrategyRef.Kind)
+	if !ok {
+		logger.V(1).Info("RestoreJob restores a Backup of a strategy this process has no driver for, skipping",
+			"restorejob", restoreJob.Name, "strategyRef", backup.Spec.StrategyRef)
 		return ctrl.Result{}, nil
 	}
 
-	// Ensure finalizer is present
-	if !controllerutil.ContainsFinalizer(restoreJob, restoreJobFinalizer) {
-		controllerutil.AddFinalizer(restoreJob, restoreJobFinalizer)
+	finalizer := restoreJobFinalizerFor(backup.Spec.StrategyRef.Kind)
+	if !controllerutil.ContainsFinalizer(restoreJob, finalizer) || controllerutil.ContainsFinalizer(restoreJob, restoreJobFinalizer) {
+		controllerutil.AddFinalizer(restoreJob, finalizer)
+		controllerutil.RemoveFinalizer(restoreJob, restoreJobFinalizer)
 		if err := r.Update(ctx, restoreJob); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 
-	// If already completed, no need to reconcile
-	if restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded ||
-		restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
+	if restoreJobFinished(restoreJob) {
 		logger.V(1).Info("RestoreJob already completed, skipping", "phase", restoreJob.Status.Phase)
 		return ctrl.Result{}, nil
 	}
@@ -123,43 +152,9 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		logger.Error(err, "failed to re-read RestoreJob")
 		return ctrl.Result{}, err
 	}
-	if restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded ||
-		restoreJob.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed {
+	if restoreJobFinished(restoreJob) {
 		logger.V(1).Info("RestoreJob terminal on the apiserver ahead of the cache, skipping", "phase", restoreJob.Status.Phase)
 		return ctrl.Result{}, nil
-	}
-
-	// Step 1: Fetch the referenced Backup
-	backup := &backupsv1alpha1.Backup{}
-	backupKey := types.NamespacedName{Namespace: req.Namespace, Name: restoreJob.Spec.BackupRef.Name}
-	if err := r.Get(ctx, backupKey, backup); err != nil {
-		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("failed to get Backup: %v", err))
-	}
-
-	// Step 2: Determine effective strategy from backup.spec.strategyRef.
-	// Resolve and filter BEFORE projecting credentials so RestoreJobs
-	// targeting third-party drivers do not materialise cozy-backups-creds
-	// in the tenant namespace.
-	if backup.Spec.StrategyRef.APIGroup == nil {
-		return r.markRestoreJobFailed(ctx, restoreJob, "Backup has nil StrategyRef.APIGroup")
-	}
-
-	if *backup.Spec.StrategyRef.APIGroup != strategyv1alpha1.GroupVersion.Group {
-		return r.markRestoreJobFailed(ctx, restoreJob,
-			fmt.Sprintf("StrategyRef.APIGroup doesn't match: %s", *backup.Spec.StrategyRef.APIGroup))
-	}
-
-	// Reject unsupported Kinds inside the platform APIGroup BEFORE
-	// credentials projection (mirrors BackupJob path). Without this guard
-	// a RestoreJob against a Backup whose strategyRef.Kind is unknown to
-	// this controller would leak cozy-backups-creds into the tenant
-	// namespace and then fall through to markRestoreJobFailed with the
-	// Secret already in place.
-	{
-		supported := slices.Contains(supportedBackupStrategyKinds(), backup.Spec.StrategyRef.Kind)
-		if !supported {
-			return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("StrategyRef.Kind not supported: %s", backup.Spec.StrategyRef.Kind))
-		}
 	}
 
 	// Only a job that has not started yet is refused, so a restore already
@@ -186,34 +181,86 @@ func (r *RestoreJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	logger.Info("processing RestoreJob", "restorejob", restoreJob.Name, "backup", backup.Name, "strategyKind", backup.Spec.StrategyRef.Kind)
-	switch backup.Spec.StrategyRef.Kind {
-	case strategyv1alpha1.JobStrategyKind:
-		return r.reconcileJobRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.VeleroStrategyKind:
-		return r.reconcileVeleroRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.CNPGStrategyKind:
-		return r.reconcileCNPGRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.AltinityStrategyKind:
-		return r.reconcileAltinityRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.MariaDBStrategyKind:
-		return r.reconcileMariaDBRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.MongoDBStrategyKind:
-		return r.reconcileMongoDBRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.FoundationDBStrategyKind:
-		return r.reconcileFoundationDBRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.EtcdStrategyKind:
-		return r.reconcileEtcdRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.RabbitmqStrategyKind:
-		return r.reconcileRabbitmqRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.RedisStrategyKind:
-		return r.reconcileRedisRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.KafkaStrategyKind:
-		return r.reconcileKafkaRestore(ctx, restoreJob, backup)
-	case strategyv1alpha1.KubernetesStrategyKind:
-		return r.reconcileKubernetesRestore(ctx, restoreJob, backup)
-	default:
-		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf("StrategyRef.Kind not supported: %s", backup.Spec.StrategyRef.Kind))
+	return drv.restore(r, ctx, restoreJob, backup)
+}
+
+func restoreJobFinished(rj *backupsv1alpha1.RestoreJob) bool {
+	return rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseSucceeded ||
+		rj.Status.Phase == backupsv1alpha1.RestoreJobPhaseFailed
+}
+
+// claimed reports whether a driver of this process has put its finalizer on
+// the RestoreJob.
+func (r *RestoreJobReconciler) claimed(rj *backupsv1alpha1.RestoreJob) bool {
+	for kind := range drivers {
+		if runsKind(r.Kinds, kind) && controllerutil.ContainsFinalizer(rj, restoreJobFinalizerFor(kind)) {
+			return true
+		}
 	}
+	return false
+}
+
+// reconcileDelete releases a deleted RestoreJob: each driver of this process
+// cleans up behind its own finalizer, and the shared finalizer of the former
+// single controller is resolved through the Backup. Cleanup is best-effort
+// and never holds the deletion back, as before.
+func (r *RestoreJobReconciler) reconcileDelete(ctx context.Context, rj *backupsv1alpha1.RestoreJob) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	changed := false
+	var result ctrl.Result
+
+	for kind, drv := range drivers {
+		finalizer := restoreJobFinalizerFor(kind)
+		if !runsKind(r.Kinds, kind) || !controllerutil.ContainsFinalizer(rj, finalizer) {
+			continue
+		}
+		if drv.cleanupRestore != nil {
+			drv.cleanupRestore(r, ctx, rj)
+		}
+		controllerutil.RemoveFinalizer(rj, finalizer)
+		changed = true
+	}
+
+	if controllerutil.ContainsFinalizer(rj, restoreJobFinalizer) {
+		release := false
+		backup := &backupsv1alpha1.Backup{}
+		err := r.Get(ctx, types.NamespacedName{Namespace: rj.Namespace, Name: rj.Spec.BackupRef.Name}, backup)
+		switch {
+		case err == nil && knownStrategy(backup.Spec.StrategyRef.APIGroup, backup.Spec.StrategyRef.Kind):
+			if drv, ok := enabledDriver(r.Kinds, backup.Spec.StrategyRef.APIGroup, backup.Spec.StrategyRef.Kind); ok {
+				if drv.cleanupRestore != nil {
+					drv.cleanupRestore(r, ctx, rj)
+				}
+				release = true
+			}
+		case runsKind(r.Kinds, strategyv1alpha1.VeleroStrategyKind):
+			// The Backup is gone, unreadable or of a strategy no driver here
+			// knows, so the job cannot be attributed. Only a Velero restore
+			// leaves anything behind; reap it if it is there, quietly, since
+			// this may not be a Velero job at all.
+			logger.V(1).Info("RestoreJob cannot be attributed to a driver; attempting best-effort Velero cleanup", "restoreJob", rj.Name)
+			r.cleanupStrayVeleroRestore(ctx, rj)
+			release = true
+		case r.ReleaseUnattributed:
+			if wait := time.Until(rj.DeletionTimestamp.Add(unattributedRestoreGrace)); wait > 0 {
+				result.RequeueAfter = wait
+			} else {
+				release = true
+			}
+		}
+		if release {
+			controllerutil.RemoveFinalizer(rj, restoreJobFinalizer)
+			changed = true
+		}
+	}
+
+	if changed {
+		if err := r.Update(ctx, rj); err != nil {
+			return ctrl.Result{}, err
+		}
+		logger.V(1).Info("removed finalizer and cleaned up strategy-owned side state", "restoreJob", rj.Name)
+	}
+	return result, nil
 }
 
 // SetupWithManager registers our controller with the Manager and sets up watches.
@@ -362,69 +409,6 @@ func (r *RestoreJobReconciler) cleanupResourceModifierConfigMaps(ctx context.Con
 	if err := r.DeleteAllOf(ctx, &corev1.ConfigMap{}, opts...); err != nil {
 		logger.Error(err, "failed to clean up resourceModifiers ConfigMap(s)")
 	}
-}
-
-// cleanupOnDelete dispatches RestoreJob deletion cleanup to the strategy
-// driver that produced the side state. Velero RestoreJobs created Velero
-// Restore CRs and resourceModifiers ConfigMaps in cozy-velero; CNPG and
-// Job RestoreJobs do not. Dispatching avoids issuing pointless DeleteAllOf
-// calls against cozy-velero for non-Velero RestoreJobs and prevents the
-// "finalizer name says velero but the job is CNPG" UX papercut.
-func (r *RestoreJobReconciler) cleanupOnDelete(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) {
-	logger := log.FromContext(ctx)
-	kind, err := strategyKindForRestoreJob(ctx, r.Client, restoreJob)
-	if err != nil {
-		// The referenced Backup is gone or unreadable, so we cannot tell
-		// which driver produced this RestoreJob. Speculatively reap any
-		// Velero Restore it may have created, but quietly: this is not
-		// necessarily a Velero job, so a failure (or a cluster with no
-		// Velero CRDs) must not surface a CleanupFailed event.
-		logger.V(1).Info("RestoreJob Backup unreadable; attempting best-effort Velero cleanup",
-			"restoreJob", restoreJob.Name, "error", err.Error())
-		r.cleanupStrayVeleroRestore(ctx, restoreJob)
-		return
-	}
-	logger.V(1).Info("dispatching RestoreJob cleanup", "restoreJob", restoreJob.Name, "strategy", kind)
-	switch kind {
-	case strategyv1alpha1.VeleroStrategyKind:
-		r.cleanupVeleroRestore(ctx, restoreJob)
-
-	case strategyv1alpha1.KubernetesStrategyKind:
-		// Its Velero Restores are labelled like the Velero driver's, so the
-		// same cleanup reaps them; a live cluster it stopped is resumed.
-		r.cleanupVeleroRestore(ctx, restoreJob)
-		r.cleanupKubernetesRestore(ctx, restoreJob)
-
-	case strategyv1alpha1.CNPGStrategyKind, strategyv1alpha1.JobStrategyKind, strategyv1alpha1.AltinityStrategyKind, strategyv1alpha1.MariaDBStrategyKind, strategyv1alpha1.MongoDBStrategyKind, strategyv1alpha1.FoundationDBStrategyKind, strategyv1alpha1.EtcdStrategyKind, strategyv1alpha1.RabbitmqStrategyKind, strategyv1alpha1.RedisStrategyKind, strategyv1alpha1.KafkaStrategyKind:
-		// Nothing to clean up: these drivers don't materialise namespaced
-		// artifacts that outlive the RestoreJob. (Etcd: the operator-side
-		// EtcdCluster is owned by the source HelmRelease, and the
-		// EtcdClusterSpecCaptured / TargetPurged conditions live on the
-		// RestoreJob itself - all gone with the parent. Kafka: the metadata
-		// restore runs a one-shot Job owned by the RestoreJob and writes only
-		// to the Kafka cluster via the Admin API.)
-	default:
-		// Readable Backup, but an unrecognised strategy kind — not Velero
-		// as far as we can tell. Speculatively reap a stray labelled Velero
-		// Restore if one exists, quietly: don't emit a CleanupFailed event
-		// for a strategy this controller doesn't own.
-		logger.V(1).Info("RestoreJob has unrecognised strategy kind; attempting best-effort Velero cleanup",
-			"restoreJob", restoreJob.Name, "kind", kind)
-		r.cleanupStrayVeleroRestore(ctx, restoreJob)
-	}
-}
-
-// strategyKindForRestoreJob looks up the strategy kind via the referenced
-// Backup. Returns a non-nil error when the Backup is missing or unreadable
-// so callers can distinguish "cannot tell" from a readable Backup whose
-// strategy kind is simply one they don't handle.
-func strategyKindForRestoreJob(ctx context.Context, c client.Client, restoreJob *backupsv1alpha1.RestoreJob) (string, error) {
-	backup := &backupsv1alpha1.Backup{}
-	key := types.NamespacedName{Namespace: restoreJob.Namespace, Name: restoreJob.Spec.BackupRef.Name}
-	if err := c.Get(ctx, key, backup); err != nil {
-		return "", err
-	}
-	return backup.Spec.StrategyRef.Kind, nil
 }
 
 // cleanupVeleroRestore deletes all Velero Restores and resourceModifier

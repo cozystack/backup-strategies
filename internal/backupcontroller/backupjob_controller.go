@@ -5,10 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,9 +25,13 @@ import (
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
 
-// BackupJobReconciler reconciles BackupJob with a strategy from the
-// strategy.backups.cozystack.io API group.
+// BackupJobReconciler reconciles the BackupJobs whose BackupClass resolves to
+// a strategy kind this process runs a driver for.
 type BackupJobReconciler struct {
+	// Kinds lists the strategy kinds this process runs; nil runs every
+	// driver.
+	Kinds []string
+
 	client.Client
 	dynamic.Interface
 	meta.RESTMapper
@@ -71,7 +74,7 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// one only has the failed Velero backups it left behind deleted.
 	if j.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed {
 		logger.V(1).Info("BackupJob already terminal, cleaning up its Velero Backups", "phase", j.Status.Phase)
-		return r.deleteFailedJobVeleroBackups(ctx, j)
+		return r.sweepFailedJob(ctx, j)
 	}
 	if j.Status.Phase == backupsv1alpha1.BackupJobPhaseSucceeded {
 		logger.V(1).Info("BackupJob already terminal, skipping", "phase", j.Status.Phase)
@@ -107,30 +110,13 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// kicks in even though no platform strategy is involved).
 	resolved, err := ResolveBackupClass(ctx, r.Client, j.Spec.BackupClassName, normalizedAppRef)
 	if err != nil {
-		// ErrNoMatchingStrategy is a documented configuration error
-		// (e.g. tenant fires FoundationDB BackupJob against cozy-default,
-		// which intentionally does not bind FDB). Mark Failed terminally
-		// so the tenant sees the misbinding instead of an infinite
-		// requeue loop with no status signal.
+		// A job that resolves to no strategy belongs to no driver. The core
+		// controller's dispatcher reports it; a driver that wrote to it too
+		// would race every other driver doing the same.
 		if errors.Is(err, ErrNoMatchingStrategy) {
-			return r.markBackupJobFailed(ctx, j, fmt.Sprintf("BackupClass %q does not bind a strategy for Kind %q; see https://cozystack.io/docs/v1/operations/services/backup-classes/", j.Spec.BackupClassName, normalizedAppRef.Kind))
+			return ctrl.Result{}, nil
 		}
-		// BackupClass not found yet is transient on a fresh install:
-		// during the bootstrap window the cozy-default BackupClass is
-		// gated on a populated BucketClaim status. Surface a clear
-		// Ready=False condition + requeue rather than spamming Error
-		// logs on every backoff cycle, mirroring the projection
-		// transient-vs-terminal split below.
 		if apierrors.IsNotFound(err) {
-			meta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
-				Type:    "Ready",
-				Status:  metav1.ConditionFalse,
-				Reason:  "BackupClassNotFound",
-				Message: fmt.Sprintf("BackupClass %q not found; the platform may still be bootstrapping", j.Spec.BackupClassName),
-			})
-			if updateErr := r.Status().Update(ctx, j); updateErr != nil {
-				logger.Error(updateErr, "failed to update BackupJob status to BackupClassNotFound")
-			}
 			return ctrl.Result{RequeueAfter: CredentialsProjectionRequeue}, nil
 		}
 		logger.Error(err, "failed to resolve BackupClass", "backupClassName", j.Spec.BackupClassName)
@@ -139,29 +125,11 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	strategyRef := resolved.StrategyRef
 
-	// Validate strategyRef
-	if strategyRef.APIGroup == nil {
-		logger.V(1).Info("BackupJob resolved StrategyRef has nil APIGroup, skipping", "backupjob", j.Name)
+	drv, ok := enabledDriver(r.Kinds, strategyRef.APIGroup, strategyRef.Kind)
+	if !ok {
+		logger.V(1).Info("BackupJob resolves to a strategy this process has no driver for, skipping",
+			"backupjob", j.Name, "strategyRef", strategyRef)
 		return ctrl.Result{}, nil
-	}
-
-	if *strategyRef.APIGroup != strategyv1alpha1.GroupVersion.Group {
-		logger.V(1).Info("BackupJob resolved StrategyRef.APIGroup doesn't match, skipping",
-			"backupjob", j.Name,
-			"expected", strategyv1alpha1.GroupVersion.Group,
-			"got", *strategyRef.APIGroup)
-		return ctrl.Result{}, nil
-	}
-
-	// Reject unsupported Kinds inside the platform APIGroup BEFORE
-	// credentials projection. Without this guard a BackupClass that
-	// resolves to e.g. strategy.backups.cozystack.io/MadeUpKind would
-	// leak cozy-backups-creds into the tenant namespace and then
-	// silently no-op in the dispatch switch below — leaving the
-	// BackupJob in a phaseless state forever.
-	supported := slices.Contains(supportedBackupStrategyKinds(), strategyRef.Kind)
-	if !supported {
-		return r.markBackupJobFailed(ctx, j, fmt.Sprintf("strategy Kind %q is not supported by this controller (supported: %s)", strategyRef.Kind, strings.Join(supportedBackupStrategyKinds(), ", ")))
 	}
 
 	// Hold a run that has not started while a restore writes into its
@@ -199,59 +167,30 @@ func (r *BackupJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	logger.Info("processing BackupJob", "backupjob", j.Name, "strategyKind", strategyRef.Kind, "backupClassName", j.Spec.BackupClassName)
-	switch strategyRef.Kind {
-	case strategyv1alpha1.JobStrategyKind:
-		return r.reconcileJob(ctx, j, resolved)
-	case strategyv1alpha1.VeleroStrategyKind:
-		return r.reconcileVelero(ctx, j, resolved)
-	case strategyv1alpha1.CNPGStrategyKind:
-		return r.reconcileCNPG(ctx, j, resolved)
-	case strategyv1alpha1.AltinityStrategyKind:
-		return r.reconcileAltinity(ctx, j, resolved)
-	case strategyv1alpha1.MariaDBStrategyKind:
-		return r.reconcileMariaDB(ctx, j, resolved)
-	case strategyv1alpha1.MongoDBStrategyKind:
-		return r.reconcileMongoDB(ctx, j, resolved)
-	case strategyv1alpha1.FoundationDBStrategyKind:
-		return r.reconcileFoundationDB(ctx, j, resolved)
-	case strategyv1alpha1.EtcdStrategyKind:
-		return r.reconcileEtcd(ctx, j, resolved)
-	case strategyv1alpha1.RabbitmqStrategyKind:
-		return r.reconcileRabbitmq(ctx, j, resolved)
-	case strategyv1alpha1.RedisStrategyKind:
-		return r.reconcileRedis(ctx, j, resolved)
-	case strategyv1alpha1.KafkaStrategyKind:
-		return r.reconcileKafka(ctx, j, resolved)
-	case strategyv1alpha1.KubernetesStrategyKind:
-		return r.reconcileKubernetes(ctx, j, resolved)
-	default:
-		logger.V(1).Info("BackupJob resolved StrategyRef.Kind not supported, skipping",
-			"backupjob", j.Name,
-			"kind", strategyRef.Kind,
-			"supported", supportedBackupStrategyKinds())
-		return ctrl.Result{}, nil
-	}
+	return drv.backup(r, ctx, j, resolved)
 }
 
-// supportedBackupStrategyKinds returns every strategy.Kind the dispatch
-// switch above handles. Centralised so the unsupported-strategy diagnostic
-// can't drift out of sync with the real dispatch table - the unit test
-// TestSupportedBackupStrategyKindsMatchesDispatch locks in this invariant.
-func supportedBackupStrategyKinds() []string {
-	return []string{
-		strategyv1alpha1.JobStrategyKind,
-		strategyv1alpha1.VeleroStrategyKind,
-		strategyv1alpha1.CNPGStrategyKind,
-		strategyv1alpha1.AltinityStrategyKind,
-		strategyv1alpha1.MariaDBStrategyKind,
-		strategyv1alpha1.MongoDBStrategyKind,
-		strategyv1alpha1.FoundationDBStrategyKind,
-		strategyv1alpha1.EtcdStrategyKind,
-		strategyv1alpha1.RabbitmqStrategyKind,
-		strategyv1alpha1.RedisStrategyKind,
-		strategyv1alpha1.KafkaStrategyKind,
-		strategyv1alpha1.KubernetesStrategyKind,
+// sweepFailedJob lets the driver of a Failed job remove what the run left
+// behind. The class may have changed or gone since the job failed; then the
+// job is offered to the Velero driver, whose leftovers are found by the job's
+// labels alone.
+func (r *BackupJobReconciler) sweepFailedJob(ctx context.Context, j *backupsv1alpha1.BackupJob) (ctrl.Result, error) {
+	ref := corev1.TypedLocalObjectReference{
+		APIGroup: new(strategyv1alpha1.GroupVersion.Group),
+		Kind:     strategyv1alpha1.VeleroStrategyKind,
 	}
+	resolved, err := ResolveBackupClass(ctx, r.Client, j.Spec.BackupClassName, j.Spec.ApplicationRef)
+	switch {
+	case err == nil:
+		ref = resolved.StrategyRef
+	case !apierrors.IsNotFound(err) && !errors.Is(err, ErrNoMatchingStrategy):
+		return ctrl.Result{}, err
+	}
+	drv, ok := enabledDriver(r.Kinds, ref.APIGroup, ref.Kind)
+	if !ok || drv.sweepFailedJob == nil {
+		return ctrl.Result{}, nil
+	}
+	return drv.sweepFailedJob(r, ctx, j)
 }
 
 // SetupWithManager registers our controller with the Manager and sets up watches.

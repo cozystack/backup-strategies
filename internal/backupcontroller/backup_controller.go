@@ -15,8 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
-	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	"github.com/cozystack/backup-strategies/internal/backupcontroller/cnpgtypes"
+	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 )
 
@@ -36,6 +36,15 @@ const legacyVeleroBackupFinalizer = "backups.cozystack.io/cleanup-velero"
 // It manages a finalizer that ensures strategy-owned side state (Velero or
 // CNPG) is deleted when the cozystack Backup resource is deleted.
 type BackupReconciler struct {
+	// Kinds lists the strategy kinds this process runs; nil runs every
+	// driver.
+	Kinds []string
+	// ReleaseUnattributed makes this process remove the finalizer from a
+	// deleted Backup whose strategy is none of this repository's kinds and
+	// that carries no Velero metadata. Exactly one process, the base
+	// controller, sets it.
+	ReleaseUnattributed bool
+
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
@@ -70,6 +79,10 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, err
 	}
 
+	if _, owned := r.owner(backup); !owned {
+		return ctrl.Result{}, nil
+	}
+
 	// Handle deletion: clean up strategy-specific side state.
 	if !backup.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(backup, backupFinalizer) ||
@@ -80,7 +93,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 				return ctrl.Result{}, err
 			}
 			if res.Requeue || res.RequeueAfter > 0 {
-				// Cleanup is still in progress (the Rabbitmq delete Job has not
+				// Cleanup is still in progress (a delete Job has not
 				// finished); keep the finalizer and requeue so no object is
 				// orphaned.
 				return res, nil
@@ -96,6 +109,12 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, nil
 	}
 
+	// A Backup of a strategy that is not ours is only ever released, never
+	// claimed.
+	if drv, _ := r.owner(backup); drv.backup == nil {
+		return ctrl.Result{}, nil
+	}
+
 	// Ensure finalizer is present
 	if !controllerutil.ContainsFinalizer(backup, backupFinalizer) {
 		controllerutil.AddFinalizer(backup, backupFinalizer)
@@ -108,106 +127,39 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return ctrl.Result{}, nil
 }
 
-// cleanupOnDelete dispatches deletion cleanup to the driver that produced
-// the Backup's side state. Mirrors restorejob_controller's cleanupOnDelete
-// pattern - each strategy knows what it created and how to undo it. Velero
-// owns the velero.io/Backup CR plus archive data on the BSL; CNPG owns the
-// postgresql.cnpg.io/Backup CR; Job owns nothing namespace-scoped.
-// A non-zero ctrl.Result asks the caller to keep the finalizer and requeue -
-// used by the Rabbitmq branch, which waits for its S3 delete Job to finish
-// before letting the Backup be removed, so no object is orphaned.
-func (r *BackupReconciler) cleanupOnDelete(ctx context.Context, backup *backupsv1alpha1.Backup) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-	kind := strategyKindForBackup(backup)
-	logger.V(1).Info("dispatching Backup cleanup", "backup", backup.Name, "strategy", kind)
-	switch kind {
-	case strategyv1alpha1.CNPGStrategyKind:
-		return ctrl.Result{}, r.cleanupCNPGBackup(ctx, backup)
-	case strategyv1alpha1.JobStrategyKind:
-		// Nothing to clean up: Job-strategy Backups own no namespace-scoped
-		// artifacts that survive Backup deletion.
-		return ctrl.Result{}, nil
-	case strategyv1alpha1.AltinityStrategyKind:
-		// The Altinity driver owns the archive of a system-bucket Backup, which
-		// nothing else prunes: delete it through the application's sidecar and
-		// wait for that before the Backup is removed (see cleanupAltinityBackup).
-		return r.cleanupAltinityBackup(ctx, backup)
-	case strategyv1alpha1.MariaDBStrategyKind:
-		// mariadb-operator's maxRetention prunes only from inside the next
-		// backup run of the same prefix and a Plan never deletes a Backup, so
-		// a dump on the platform bucket is deleted here or never. A dump in
-		// a tenant's own bucket is deleted too: the Backup proves it owns
-		// it, and tenants cannot delete Backups, so the delete comes from an
-		// administrator or from namespace teardown. Teardown can remove the
-		// operator Backup first; a recorded dump on the platform bucket is
-		// then still deleted, and any other is left behind with a Warning
-		// (see cleanupMariaDBBackup).
-		return r.cleanupMariaDBBackup(ctx, backup)
-	case strategyv1alpha1.MongoDBStrategyKind:
-		// Split by flow (see cleanupMongoDBBackup). A legacy backup writes to the
-		// tenant's own bucket and its lifecycle stays the tenant's / psmdb
-		// operator's — that branch is a no-op, the same "we do not own the
-		// archive" contract as FDB. A useSystemBucket backup
-		// lands in the shared cozy-backups bucket with no psmdb task retention to
-		// prune it, so the driver OWNS it: this deletes the operator
-		// PerconaServerMongoDBBackup CR and waits for its delete-backup finalizer
-		// to free the object before the Backup is removed (like Redis / Rabbitmq).
-		return r.cleanupMongoDBBackup(ctx, backup)
-	case strategyv1alpha1.FoundationDBStrategyKind:
-		// Cozystack Backup deletion does NOT delete the operator-side
-		// foundationdb.org/FoundationDBBackup CR. That CR drives a
-		// continuously streaming backup_agent Deployment; its lifecycle
-		// is governed by the next BackupJob's stopOtherFoundationDBBackups
-		// call, by manual operator action, or by
-		// examples/backups/foundationdb/cleanup.sh. The driver does not own
-		// the archive, so it does not delete it — the explicit
-		// branch guards the seam against a future driver refactor that
-		// might incidentally stamp velero.io/backup-name onto FDB
-		// driverMetadata via a shared helper.
-		return ctrl.Result{}, nil
-	case strategyv1alpha1.RabbitmqStrategyKind:
-		// Unlike the operator-backed drivers above, the Rabbitmq driver
-		// uniquely OWNS its artifact - a plain definitions object it wrote,
-		// with the exact key on status.artifact.uri - and no engine retention
-		// prunes it. Without an explicit delete a retention-pruned Plan would
-		// grow the bucket unboundedly, so this branch deletes the object and
-		// WAITS for that delete to complete before the Backup is removed, so no
-		// object is orphaned (see cleanupRabbitmqBackup).
-		return r.cleanupRabbitmqBackup(ctx, backup)
-	case strategyv1alpha1.RedisStrategyKind:
-		// Like Rabbitmq, the Redis driver OWNS its artifact - redisObjectKey
-		// mints one object per BackupJob and no engine retention prunes it - so
-		// this branch deletes that object and WAITS for the delete before the
-		// Backup is removed. Without it a retention-pruned Plan grows the bucket
-		// unboundedly and the key is lost with the CR (see cleanupRedisBackup).
-		return r.cleanupRedisBackup(ctx, backup)
-	case strategyv1alpha1.KafkaStrategyKind:
-		// Same property as Rabbitmq: the Kafka driver OWNS its artifact (a plain
-		// metadata object it wrote with curl, keyed on status.artifact.uri) and
-		// no engine retention prunes it. Without an explicit delete a
-		// retention-pruned Plan would grow the bucket unboundedly, so this branch
-		// deletes the object and WAITS for that delete before the Backup is
-		// removed, so no object is orphaned (see cleanupKafkaBackup).
-		return r.cleanupKafkaBackup(ctx, backup)
-	case strategyv1alpha1.KubernetesStrategyKind:
-		// Owns two artifacts: the Velero backup and the etcd dump object.
-		return r.cleanupKubernetesBackup(ctx, backup)
-	case strategyv1alpha1.VeleroStrategyKind:
-		return ctrl.Result{}, r.cleanupVeleroBackup(ctx, backup)
-	default:
-		// Unknown or empty strategy. Conservative path: try the Velero
-		// cleanup since it is keyed on a metadata field that only Velero
-		// sets, so it is a no-op for non-Velero Backups. This preserves
-		// backward compatibility with pre-existing objects.
-		return ctrl.Result{}, r.cleanupVeleroBackup(ctx, backup)
+// owner returns the driver that cleans up behind a Backup, and whether this
+// process runs it. The strategy reference on the Backup names it.
+//
+// The former single controller put its finalizer on every Backup, whatever
+// its strategy, and ran the Velero cleanup for the ones it did not recognise:
+// that cleanup is keyed on metadata only the Velero driver writes. Those
+// Backups still have to be released, so the Velero driver takes the ones
+// with Velero metadata and the base controller the rest, which own nothing.
+func (r *BackupReconciler) owner(backup *backupsv1alpha1.Backup) (driver, bool) {
+	ref := backup.Spec.StrategyRef
+	// The single controller chose the cleanup by kind alone, so a Backup
+	// whose reference lacks the group is still one of ours.
+	if ref.APIGroup == nil || *ref.APIGroup == "" {
+		ref.APIGroup = new(strategyv1alpha1.GroupVersion.Group)
 	}
+	if knownStrategy(ref.APIGroup, ref.Kind) {
+		return enabledDriver(r.Kinds, ref.APIGroup, ref.Kind)
+	}
+	if backup.Spec.DriverMetadata[veleroBackupNameMetadataKey] != "" ||
+		controllerutil.ContainsFinalizer(backup, legacyVeleroBackupFinalizer) {
+		return drivers[strategyv1alpha1.VeleroStrategyKind], runsKind(r.Kinds, strategyv1alpha1.VeleroStrategyKind)
+	}
+	return driver{}, r.ReleaseUnattributed || r.Kinds == nil
 }
 
-// strategyKindForBackup extracts the strategy kind from a Backup's
-// strategyRef. Returns "" when the field is empty so callers can treat that
-// as "unknown" and fall back to a safe default.
-func strategyKindForBackup(backup *backupsv1alpha1.Backup) string {
-	return backup.Spec.StrategyRef.Kind
+// cleanupOnDelete has the Backup's driver release what it left behind. A
+// non-zero Result asks the caller to keep the finalizer and requeue.
+func (r *BackupReconciler) cleanupOnDelete(ctx context.Context, backup *backupsv1alpha1.Backup) (ctrl.Result, error) {
+	drv, owned := r.owner(backup)
+	if !owned || drv.cleanupBackup == nil {
+		return ctrl.Result{}, nil
+	}
+	return drv.cleanupBackup(r, ctx, backup)
 }
 
 // cleanupVeleroBackup deletes the Velero backup and its data from storage

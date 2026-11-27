@@ -7,8 +7,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -66,11 +66,17 @@ func TestBackupReconciler_NotFoundIsNoop(t *testing.T) {
 }
 
 // TestBackupReconciler_AddsFinalizer pins finalizer-add: a fresh Backup
-// without the cleanup-velero finalizer must come back with it.
+// of a strategy this controller runs must come back with the cleanup
+// finalizer.
 func TestBackupReconciler_AddsFinalizer(t *testing.T) {
 	s := newReconcilerScheme(t)
 	backup := &backupsv1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{Name: "harbor-snap", Namespace: "tenant-foo"},
+		Spec: backupsv1alpha1.BackupSpec{
+			StrategyRef: corev1.TypedLocalObjectReference{
+				APIGroup: new(strategyv1alpha1.GroupVersion.Group), Kind: strategyv1alpha1.VeleroStrategyKind, Name: "velero",
+			},
+		},
 	}
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(backup).Build()
 
@@ -250,20 +256,18 @@ func TestBackupJobReconciler_NotFoundIsNoop(t *testing.T) {
 }
 
 // TestBackupJobReconciler_MissingBackupClassIsTransient pins the resolve
-// behaviour for a BackupJob referencing a BackupClass that does not exist.
-// This commit changed the contract: a missing BackupClass is treated as a
+// behaviour for a BackupJob referencing a BackupClass that does not exist: a
 // transient bootstrap condition (the cozy-default BackupClass is gated on a
 // populated BucketClaim status, so it legitimately does not exist for a
 // window on a fresh install) rather than a hard error. The reconcile must
-// therefore handle it in-band — surface Ready=False/BackupClassNotFound and
 // requeue, NOT return a bare apiserver error that controller-runtime logs at
-// Error level on every backoff cycle, and NOT terminally fail the job.
+// Error level on every backoff cycle, and NOT write to a job it cannot
+// attribute to itself; the core controller reports BackupClassNotFound.
 //
-// Kept from the old TestBackupJobReconciler_MissingBackupClassErrors: the
-// no-APIGroup Kind=Harbor setup, so the apps.cozystack.io normalization +
-// missing-class lookup path (distinct from the Postgres/apps.cozystack.io
-// case in TestReconcile_BackupClassNotFound_IsTransient) stays covered and
-// the "missing BackupClass is handled, not panicking" intent survives.
+// The no-APIGroup Kind=Harbor setup keeps the apps.cozystack.io
+// normalization + missing-class lookup path covered, distinct from the
+// Postgres/apps.cozystack.io case in
+// TestReconcile_BackupClassNotFound_RequeuesWithoutWriting.
 func TestBackupJobReconciler_MissingBackupClassIsTransient(t *testing.T) {
 	job := &backupsv1alpha1.BackupJob{
 		ObjectMeta: metav1.ObjectMeta{Name: "harbor-job", Namespace: "tenant-foo"},
@@ -285,19 +289,15 @@ func TestBackupJobReconciler_MissingBackupClassIsTransient(t *testing.T) {
 		t.Fatalf("missing BackupClass must be handled in-band, got error %v", err)
 	}
 	if res.RequeueAfter == 0 {
-		t.Fatalf("expected requeue for transient BackupClassNotFound, got %+v", res)
+		t.Fatalf("expected requeue for a missing BackupClass, got %+v", res)
 	}
 
 	got := &backupsv1alpha1.BackupJob{}
 	if err := c.Get(context.TODO(), types.NamespacedName{Name: "harbor-job", Namespace: "tenant-foo"}, got); err != nil {
 		t.Fatalf("get BackupJob: %v", err)
 	}
-	if got.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed {
-		t.Fatalf("missing BackupClass must NOT be terminal; got Phase=%q", got.Status.Phase)
-	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, "Ready")
-	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "BackupClassNotFound" {
-		t.Errorf("expected Ready=False/BackupClassNotFound, got %+v", cond)
+	if !apiequality.Semantic.DeepEqual(got.Status, backupsv1alpha1.BackupJobStatus{}) {
+		t.Fatalf("expected no status write, got %+v", got.Status)
 	}
 }
 
@@ -321,17 +321,24 @@ func TestRestoreJobReconciler_NotFoundIsNoop(t *testing.T) {
 }
 
 // TestRestoreJobReconciler_AddsFinalizer pins finalizer-add: a fresh
-// RestoreJob without the cleanup-velero-restore finalizer must come
-// back with it.
+// RestoreJob comes back with the finalizer of the driver its Backup names.
 func TestRestoreJobReconciler_AddsFinalizer(t *testing.T) {
 	s := newReconcilerScheme(t)
+	backup := &backupsv1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: "bk", Namespace: "tenant-foo"},
+		Spec: backupsv1alpha1.BackupSpec{
+			StrategyRef: corev1.TypedLocalObjectReference{
+				APIGroup: new(strategyv1alpha1.GroupVersion.Group), Kind: strategyv1alpha1.VeleroStrategyKind, Name: "velero",
+			},
+		},
+	}
 	rj := &backupsv1alpha1.RestoreJob{
 		ObjectMeta: metav1.ObjectMeta{Name: "rj", Namespace: "tenant-foo"},
 		Spec: backupsv1alpha1.RestoreJobSpec{
-			BackupRef: corev1.LocalObjectReference{Name: "missing-backup"},
+			BackupRef: corev1.LocalObjectReference{Name: "bk"},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(rj).WithStatusSubresource(rj).Build()
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(rj, backup).WithStatusSubresource(rj).Build()
 
 	r := &RestoreJobReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(8)}
 	if _, err := r.Reconcile(context.TODO(), ctrl.Request{
@@ -344,8 +351,9 @@ func TestRestoreJobReconciler_AddsFinalizer(t *testing.T) {
 	if err := c.Get(context.TODO(), types.NamespacedName{Name: "rj", Namespace: "tenant-foo"}, got); err != nil {
 		t.Fatalf("get RestoreJob: %v", err)
 	}
-	if !hasFinalizer(got.Finalizers, restoreJobFinalizer) {
-		t.Errorf("expected finalizer %q, got %v", restoreJobFinalizer, got.Finalizers)
+	want := restoreJobFinalizerFor(strategyv1alpha1.VeleroStrategyKind)
+	if !hasFinalizer(got.Finalizers, want) {
+		t.Errorf("expected finalizer %q, got %v", want, got.Finalizers)
 	}
 }
 
@@ -394,15 +402,15 @@ func TestRestoreJobReconciler_AlreadyCompletedIsSkipped(t *testing.T) {
 }
 
 // TestRestoreJobReconciler_MissingBackupMarksFailed pins the failure
-// path when the referenced Backup is missing — RestoreJob status moves
-// to Failed with a descriptive Message.
+// path when the Backup of a RestoreJob a driver has already claimed goes
+// missing — RestoreJob status moves to Failed with a descriptive Message.
 func TestRestoreJobReconciler_MissingBackupMarksFailed(t *testing.T) {
 	s := newReconcilerScheme(t)
 	rj := &backupsv1alpha1.RestoreJob{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       "rj",
 			Namespace:  "tenant-foo",
-			Finalizers: []string{restoreJobFinalizer},
+			Finalizers: []string{restoreJobFinalizerFor(strategyv1alpha1.VeleroStrategyKind)},
 		},
 		Spec: backupsv1alpha1.RestoreJobSpec{
 			BackupRef: corev1.LocalObjectReference{Name: "missing-backup"},
