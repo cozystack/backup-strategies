@@ -23,10 +23,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
-	"github.com/cozystack/cozystack/internal/backupcontroller/etcdapp"
-	"github.com/cozystack/cozystack/internal/backupcontroller/etcdtypes"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/etcdapp"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/etcdtypes"
 )
 
 // ---------------------------------------------------------------------------

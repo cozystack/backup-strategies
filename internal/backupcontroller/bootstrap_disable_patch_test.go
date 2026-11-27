@@ -7,7 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cozystack/cozystack/internal/backupcontroller/postgresapp"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/postgresapp"
 )
 
 // disablePostgresAppBootstrap flips Bootstrap.Enabled from true to false through

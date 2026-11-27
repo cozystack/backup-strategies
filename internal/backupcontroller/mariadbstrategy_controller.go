@@ -20,11 +20,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
-	"github.com/cozystack/cozystack/internal/backupcontroller/mariadbapp"
-	"github.com/cozystack/cozystack/internal/backupcontroller/mariadbtypes"
-	"github.com/cozystack/cozystack/internal/template"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/mariadbapp"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/mariadbtypes"
+	"github.com/cozystack/backup-strategies/internal/template"
 )
 
 // ---------------------------------------------------------------------------

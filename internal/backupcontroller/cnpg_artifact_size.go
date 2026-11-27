@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
 )
 
 // cnpgArtifactSizeBytes sums the objects barman-cloud uploaded for one base
