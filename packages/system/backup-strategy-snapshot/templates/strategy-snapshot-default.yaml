@@ -1,0 +1,22 @@
+{{- $crdEstablished := include "backupstrategy-controller.crdEstablished" (dict "root" . "crd" "snapshots.strategy.backups.cozystack.io") -}}
+{{- if $crdEstablished -}}
+{{/*
+  A snapshot writes nothing to the platform bucket, so unlike the other
+  default strategies this one does not wait for it. The endpoint annotation
+  is kept for the default-objects check, which reads every object the class
+  routes to and counts one without it as stale.
+*/}}
+apiVersion: strategy.backups.cozystack.io/v1alpha1
+kind: Snapshot
+metadata:
+  name: cozy-default-snapshot
+  annotations:
+    backups.cozystack.io/endpoint: {{ include "backupstrategy-controller.endpoint" . | quote }}
+spec:
+  {{- with .Values.snapshot.volumeSnapshotClassName }}
+  volumeSnapshotClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.snapshot.failureDeadline }}
+  failureDeadline: {{ . | quote }}
+  {{- end }}
+{{- end -}}

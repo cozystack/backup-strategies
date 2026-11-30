@@ -1,0 +1,41 @@
+suite: controller of the Snapshot strategy — the driver it runs
+
+templates:
+  - templates/controller.yaml
+
+release:
+  name: backup-strategy-snapshot
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "runs the Snapshot driver only, under its own ServiceAccount"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: controller
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --strategies=Snapshot
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --base-controller
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: backup-strategy-snapshot
+
+  - it: "the default-objects check watches the snapshot class"
+    # The default Strategy is held back until its CRD is served, so the first
+    # install renders none, and only the forced upgrade of this check brings
+    # it in.
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_BACKUPCLASS
+            value: snapshot

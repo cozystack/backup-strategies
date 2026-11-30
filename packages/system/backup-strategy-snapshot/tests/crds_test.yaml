@@ -1,0 +1,30 @@
+suite: CRD of the Snapshot strategy
+
+templates:
+  - templates/crds.yaml
+
+release:
+  name: backup-strategy-snapshot
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "renders exactly one CRD, and it is the kind the chart's values describe"
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: CustomResourceDefinition
+      - equal:
+          path: metadata.name
+          value: snapshots.strategy.backups.cozystack.io
+      - equal:
+          path: spec.names.kind
+          value: Snapshot
+
+  - it: "the CRD outlives the release"
+    # Deleting the CRD deletes every Snapshot strategy and strands the Backups
+    # of that kind without the driver that deletes their snapshots.
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep

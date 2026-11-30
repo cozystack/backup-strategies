@@ -1,0 +1,84 @@
+suite: rendering — the snapshot class and its default Strategy
+
+templates:
+  - templates/backupclass.yaml
+  - templates/strategy-snapshot-default.yaml
+
+release:
+  name: t
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "the class is snapshot, not a fragment of cozy-default"
+    # A snapshot lives in the storage it was taken from. Routing the platform
+    # default class to it would let a tenant believe they have a backup.
+    template: templates/backupclass.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: snapshot
+      - equal:
+          path: metadata.labels["backups.cozystack.io/class"]
+          value: snapshot
+      - lengthEqual:
+          path: spec.strategies
+          count: 2
+      - contains:
+          path: spec.strategies
+          content:
+            application:
+              apiGroup: apps.cozystack.io
+              kind: VMDisk
+            strategyRef:
+              apiGroup: strategy.backups.cozystack.io
+              kind: Snapshot
+              name: cozy-default-snapshot
+      - contains:
+          path: spec.strategies
+          content:
+            application:
+              apiGroup: apps.cozystack.io
+              kind: VMInstance
+            strategyRef:
+              apiGroup: strategy.backups.cozystack.io
+              kind: Snapshot
+              name: cozy-default-snapshot
+
+  - it: "the default Strategy waits for its CRD, not for the bucket"
+    # No apiserver in helm-unittest: the CRD lookup answers absent, the state
+    # of the install that first ships this kind.
+    set:
+      backupStorage.provisionBucket: false
+    template: templates/strategy-snapshot-default.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "the default Strategy renders the values and the endpoint annotation"
+    set:
+      backupStorage.bucketNameOverride: offline
+      snapshot.volumeSnapshotClassName: linstor-snapshots
+      snapshot.failureDeadline: 2m
+    template: templates/strategy-snapshot-default.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: cozy-default-snapshot
+      - equal:
+          path: spec.volumeSnapshotClassName
+          value: linstor-snapshots
+      - equal:
+          path: spec.failureDeadline
+          value: 2m
+      - exists:
+          path: metadata.annotations["backups.cozystack.io/endpoint"]
+
+  - it: "an empty class name is left out, so the driver picks the disk driver's default"
+    set:
+      backupStorage.bucketNameOverride: offline
+    template: templates/strategy-snapshot-default.yaml
+    asserts:
+      - notExists:
+          path: spec.volumeSnapshotClassName
