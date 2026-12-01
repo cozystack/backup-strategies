@@ -104,6 +104,11 @@ tests:
             apiGroups: ["velero.io"]
             resources: ["restores"]
             verbs: ["get", "list", "watch", "create", "deletecollection"]
+      # A backup lists the VM's PortClaims; an in-place restore deletes one
+      # that holds another identity. Nothing creates or changes a claim.
+      - equal:
+          path: rules[?(@.apiGroups[0]=="sdn.cozystack.io")].verbs
+          value: ["get", "list", "delete"]
       # ConfigMap writes are confined to the Velero namespace by the Role in
       # templates/velero-configmaps-rbac.yaml; a write verb here would lift
       # that to every namespace.

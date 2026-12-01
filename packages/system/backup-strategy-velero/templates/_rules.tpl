@@ -53,6 +53,12 @@
 - apiGroups: ["cdi.kubevirt.io"]
   resources: ["datavolumes"]
   verbs: ["get", "delete"]
+# A backup records the address and MAC each cozyplane PortClaim of the VM
+# pinned; an in-place restore deletes a claim that pins another identity, so
+# the restored one can pin the recorded identity again.
+- apiGroups: ["sdn.cozystack.io"]
+  resources: ["portclaims"]
+  verbs: ["get", "list", "delete"]
 {{- end -}}
 
 {{- define "backup-strategy.env" -}}
