@@ -170,6 +170,9 @@ func (r *RestoreJobReconciler) revertDiskSnapshot(ctx context.Context, restoreJo
 		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to request an upgrade of HelmRelease %s: %v", dv.DataVolumeName, err))
 		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 	}
+	if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, opts); err != nil || !res.IsZero() {
+		return res, err
+	}
 	return r.markSnapshotRestoreSucceeded(ctx, restoreJob, "reverted to the snapshot")
 }
 
@@ -275,7 +278,98 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "StartVM", fmt.Sprintf("Failed to start VM %s: %v", vmName, err))
 		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 	}
+	if res, err := r.dropPreRevertCopies(ctx, restoreJob, backup, opts); err != nil || !res.IsZero() {
+		return res, err
+	}
 	return r.markSnapshotRestoreSucceeded(ctx, restoreJob, "reverted to the snapshot")
+}
+
+// dropPreRevertCopies deletes the <disk>-orig-<hash> claims the preparation
+// of a successful revert kept aside, after giving each one's PV back the
+// reclaim policy it had before the rename moved it to Retain. For a revert
+// that copy only matters while the revert can still fail: the VolumeSnapshot
+// is the recovery point, and a kept copy is a full-size disk nothing ever
+// reclaims. Only an explicit keepOriginalPVC=true keeps it, and a claim
+// another RestoreJob kept under the same name is never touched.
+//
+// It runs before the job is marked Succeeded, and the caller requeues until
+// it returns a zero result: a finished RestoreJob is not reconciled again, so
+// work left for a later pass would never happen. Every step is safe to
+// repeat, so a crash between restoring the policy and deleting the claim is
+// finished by the next pass, which reaches here again because the revert
+// recognises its own earlier work.
+func (r *RestoreJobReconciler) dropPreRevertCopies(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup, opts RestoreOptions) (ctrl.Result, error) {
+	if opts.KeepOriginalPVC != nil && *opts.KeepOriginalPVC {
+		return ctrl.Result{}, nil
+	}
+	disks := restoreDisks(backup, backup.Status.UnderlyingResources)
+	if disks == nil {
+		return ctrl.Result{}, nil
+	}
+	ns := backup.Namespace
+	origSuffix := "-orig-" + shortHash(restoreJob.Name)
+	requeue := func(name string, err error) (ctrl.Result, error) {
+		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "DropPreRevertCopy", fmt.Sprintf("PVC %s: %v", name, err))
+		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
+	}
+	for _, dv := range disks.DataVolumes {
+		name := dv.DataVolumeName + origSuffix
+		orig, err := r.getOrigPVC(ctx, ns, name)
+		if err != nil {
+			return requeue(name, err)
+		}
+		if orig == nil || foreignOrigPVC(orig, restoreJob) != nil {
+			continue
+		}
+		policy := orig.Annotations[originalReclaimPolicyAnnotation]
+		if policy == "" {
+			// Deleting it would strand its PV on Retain with nothing
+			// saying what it was; leave both for someone to look at.
+			r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "DropPreRevertCopy",
+				fmt.Sprintf("PVC %s records no original reclaim policy for its PV; it is kept", name))
+			continue
+		}
+		if err := r.restoreReclaimPolicy(ctx, orig, corev1.PersistentVolumeReclaimPolicy(policy)); err != nil {
+			return requeue(name, err)
+		}
+		if orig.DeletionTimestamp == nil {
+			if err := r.Delete(ctx, orig); client.IgnoreNotFound(err) != nil {
+				return requeue(name, err)
+			}
+			r.Recorder.Event(restoreJob, corev1.EventTypeNormal, "DropPreRevertCopy",
+				fmt.Sprintf("Deleted PVC %s, kept aside during the revert; PV %s is back on %s", name, orig.Spec.VolumeName, policy))
+		}
+	}
+	return ctrl.Result{}, nil
+}
+
+// restoreReclaimPolicy sets the PV a kept -orig claim is bound to back to
+// policy and drops the record of it. A PV bound to some other claim is not
+// the one the rename moved to Retain, so it is left alone.
+func (r *RestoreJobReconciler) restoreReclaimPolicy(ctx context.Context, orig *corev1.PersistentVolumeClaim, policy corev1.PersistentVolumeReclaimPolicy) error {
+	if orig.Spec.VolumeName == "" {
+		return nil
+	}
+	// The PV controller writes the PV too, so read past the cache and retry
+	// a conflict.
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		pv := &corev1.PersistentVolume{}
+		if err := r.apiReader().Get(ctx, client.ObjectKey{Name: orig.Spec.VolumeName}, pv); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		ref := pv.Spec.ClaimRef
+		if ref == nil || ref.Namespace != orig.Namespace || ref.Name != orig.Name ||
+			(ref.UID != "" && orig.UID != "" && ref.UID != orig.UID) {
+			return nil
+		}
+		_, recorded := pv.Annotations[originalReclaimPolicyAnnotation]
+		if pv.Spec.PersistentVolumeReclaimPolicy == policy && !recorded {
+			return nil
+		}
+		pv.Spec.PersistentVolumeReclaimPolicy = policy
+		delete(pv.Annotations, originalReclaimPolicyAnnotation)
+		return r.Update(ctx, pv)
+	})
 }
 
 func (r *RestoreJobReconciler) markSnapshotRestoreSucceeded(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, message string) (ctrl.Result, error) {
