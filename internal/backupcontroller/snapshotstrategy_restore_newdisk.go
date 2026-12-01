@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -100,9 +101,13 @@ func (r *RestoreJobReconciler) restoreDiskSnapshotToNewDisk(ctx context.Context,
 		return ctrl.Result{RequeueAfter: defaultActiveRestorePollingInterval}, nil
 	}
 
-	waiting, err := r.newDiskPending(ctx, ns, claimName)
+	waiting, deferred, err := r.newDiskPending(ctx, ns, claimName)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if waiting == "" && deferred {
+		return r.markSnapshotRestoreSucceeded(ctx, restoreJob, fmt.Sprintf(
+			"restored the snapshot into the new VMDisk %s; the data lands on the disk when a VM first uses it", diskName))
 	}
 	if waiting == "" {
 		return r.markSnapshotRestoreSucceeded(ctx, restoreJob, fmt.Sprintf("restored the snapshot into the new VMDisk %s", diskName))
@@ -174,27 +179,62 @@ func (r *RestoreJobReconciler) createNewVMDisk(ctx context.Context, restoreJob *
 // newDiskPending says what the new disk is still waiting for, or "" once its
 // release is Ready and CDI reports its DataVolume populated, which with the
 // claim marked populated means the claim was adopted.
-func (r *RestoreJobReconciler) newDiskPending(ctx context.Context, ns, release string) (string, error) {
+//
+// A claim of a WaitForFirstConsumer class is not provisioned until a pod uses
+// it, and nothing uses a fresh VMDisk, so its DataVolume stays in
+// WaitForFirstConsumer or PendingPopulation until a VM is attached. Waiting
+// for Succeeded there would run into the deadline and remove a disk that is
+// fine, so those phases count as done and deferred is true: the volume is
+// provisioned from the snapshot when the first VM schedules.
+func (r *RestoreJobReconciler) newDiskPending(ctx context.Context, ns, release string) (waiting string, deferred bool, err error) {
 	hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, release, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
-		return fmt.Sprintf("HelmRelease %s does not exist", release), nil
+		return fmt.Sprintf("HelmRelease %s does not exist", release), false, nil
 	case err != nil:
-		return "", err
+		return "", false, err
 	case !unstructuredConditionTrue(hr, "Ready"):
-		return fmt.Sprintf("HelmRelease %s is not Ready", release), nil
+		return fmt.Sprintf("HelmRelease %s is not Ready", release), false, nil
 	}
 	dv, err := r.Resource(dataVolumeGVR).Namespace(ns).Get(ctx, release, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
-		return fmt.Sprintf("DataVolume %s does not exist", release), nil
+		return fmt.Sprintf("DataVolume %s does not exist", release), false, nil
 	case err != nil:
-		return "", err
+		return "", false, err
 	}
-	if phase, _, _ := unstructured.NestedString(dv.Object, "status", "phase"); phase != "Succeeded" {
-		return fmt.Sprintf("DataVolume %s is in phase %q, not Succeeded", release, phase), nil
+	phase, _, _ := unstructured.NestedString(dv.Object, "status", "phase")
+	if phase == "Succeeded" {
+		return "", false, nil
 	}
-	return "", nil
+	if phase == "WaitForFirstConsumer" || phase == "PendingPopulation" {
+		wffc, err := r.claimBindsOnFirstConsumer(ctx, ns, release)
+		if err != nil {
+			return "", false, err
+		}
+		if wffc {
+			return "", true, nil
+		}
+	}
+	return fmt.Sprintf("DataVolume %s is in phase %q, not Succeeded", release, phase), false, nil
+}
+
+// claimBindsOnFirstConsumer reports whether a claim's StorageClass binds on
+// first consumer.
+func (r *RestoreJobReconciler) claimBindsOnFirstConsumer(ctx context.Context, ns, name string) (bool, error) {
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := r.apiReader().Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, pvc); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName == "" {
+		return false, nil
+	}
+	sc := &storagev1.StorageClass{}
+	// Uncached: the driver may only get StorageClasses, not watch them.
+	if err := r.apiReader().Get(ctx, client.ObjectKey{Name: *pvc.Spec.StorageClassName}, sc); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return sc.VolumeBindingMode != nil && *sc.VolumeBindingMode == storagev1.VolumeBindingWaitForFirstConsumer, nil
 }
 
 // failNewDiskRestore fails the job and removes what it created, so a failed

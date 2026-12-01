@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -209,5 +210,64 @@ func TestSnapshotRestore_NewVMDiskDeadlineRemovesWhatItCreated(t *testing.T) {
 	}
 	if _, err := getClaim(r, "vm-disk-data"); err != nil {
 		t.Errorf("failure cleanup reached the source claim: %v", err)
+	}
+}
+
+// newDiskWithDataVolumePhase brings the new disk's release up with its
+// DataVolume in the given phase, the claim's class binding as given.
+func newDiskWithDataVolumePhase(t *testing.T, mode storagev1.VolumeBindingMode, phase string) (*RestoreJobReconciler, *backupsv1alpha1.Backup) {
+	t.Helper()
+	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "replicated"}, Provisioner: csiDriver, VolumeBindingMode: &mode}
+	r, backup := newDiskFixture([]client.Object{sc})
+	runSnapshotRestore(t, r, backup, 10)
+	bringNewDiskUp(t, r, "vm-disk-copy")
+	dv, err := r.Resource(dataVolumeGVR).Namespace(snapNS).Get(context.Background(), "vm-disk-copy", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get DataVolume: %v", err)
+	}
+	dv.Object["status"] = map[string]any{"phase": phase}
+	if _, err := r.Resource(dataVolumeGVR).Namespace(snapNS).Update(context.Background(), dv, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update DataVolume: %v", err)
+	}
+	return r, backup
+}
+
+func TestSnapshotRestore_NewVMDiskOnFirstConsumerClass(t *testing.T) {
+	for _, phase := range []string{"WaitForFirstConsumer", "PendingPopulation"} {
+		t.Run(phase, func(t *testing.T) {
+			r, backup := newDiskWithDataVolumePhase(t, storagev1.VolumeBindingWaitForFirstConsumer, phase)
+			rj := runSnapshotRestore(t, r, backup, 3)
+			if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+				t.Fatalf("phase %q (%s), want Succeeded: the claim binds only when a VM uses it", rj.Status.Phase, rj.Status.Message)
+			}
+			if c := meta.FindStatusCondition(rj.Status.Conditions, "Ready"); c == nil || c.Status != metav1.ConditionTrue ||
+				!strings.Contains(c.Message, "when a VM first uses it") {
+				t.Errorf("Ready condition %+v, want True saying the data lands on first use", c)
+			}
+		})
+	}
+}
+
+func TestSnapshotRestore_NewVMDiskOnImmediateClassWaitsForSucceeded(t *testing.T) {
+	r, backup := newDiskWithDataVolumePhase(t, storagev1.VolumeBindingImmediate, "PendingPopulation")
+	rj := runSnapshotRestore(t, r, backup, 3)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("phase %q (%s), want Running until the DataVolume Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+}
+
+func TestSnapshotRestore_NewVMDiskWaitsForReadyRelease(t *testing.T) {
+	r, backup := newDiskWithDataVolumePhase(t, storagev1.VolumeBindingWaitForFirstConsumer, "Succeeded")
+	hr, err := r.Resource(helmReleaseGVR).Namespace(snapNS).Get(context.Background(), "vm-disk-copy", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get HelmRelease: %v", err)
+	}
+	hr.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False"}}}
+	if _, err := r.Resource(helmReleaseGVR).Namespace(snapNS).Update(context.Background(), hr, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update HelmRelease: %v", err)
+	}
+	rj := runSnapshotRestore(t, r, backup, 3)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseRunning {
+		t.Fatalf("phase %q (%s), want Running until the release is Ready", rj.Status.Phase, rj.Status.Message)
 	}
 }
