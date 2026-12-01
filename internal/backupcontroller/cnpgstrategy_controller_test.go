@@ -7006,7 +7006,7 @@ func TestReconcileCNPGRestore_WaitsForTheTargetsFirstInstall(t *testing.T) {
 
 	setup := func(t *testing.T, startedAt time.Time) (*RestoreJobReconciler, client.Client, dynamic.Interface, *backupsv1alpha1.Backup) {
 		t.Helper()
-		snap, err := marshalCNPGBackupSnapshot(newPostgresApp(sourceApp, ns), nil, "")
+		snap, err := marshalCNPGBackupSnapshot(newPostgresApp(sourceApp, ns), nil, "", "")
 		if err != nil {
 			t.Fatalf("marshal snapshot: %v", err)
 		}
