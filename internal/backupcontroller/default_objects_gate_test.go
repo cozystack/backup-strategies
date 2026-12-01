@@ -1353,3 +1353,51 @@ func TestCheckForcesStaleCredentialsWhenObjectsUnreadable(t *testing.T) {
 		})
 	}
 }
+
+// A strategy that writes nothing to the platform bucket (Snapshot) runs with no
+// bucket settings. Its default object is held back on a first install, like
+// the others, but there is no credentials Secret to wait for: the gate has to
+// force the upgrade that renders it rather than wait for a bucket that may
+// never be provisioned.
+func TestCheckWithoutBucketSettingsForcesMissingObjects(t *testing.T) {
+	g, dyn := newGate(t, []client.Object{cozyDefaultBackupClass()}, helmReleaseObject())
+	g.Config = BackupCredentialsConfig{}
+	g.CredentialsHelmRelease = types.NamespacedName{}
+	g.CredentialsCOSISecretName = ""
+	g.VeleroNamespace = ""
+
+	missing, forced, err := g.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !forced || len(missing) == 0 {
+		t.Fatalf("missing = %v, forced = %v, want the absent default objects forced", missing, forced)
+	}
+	if ann := forceAnnotations(t, dyn); ann["reconcile.fluxcd.io/forceAt"] == "" {
+		t.Errorf("release not forced: %v", ann)
+	}
+}
+
+func TestCheckWithoutBucketSettingsNoopWhenAllPresent(t *testing.T) {
+	g, dyn := newGate(t, []client.Object{cozyDefaultBackupClass()},
+		helmReleaseObject(),
+		strategyObject("CNPG", "cozy-default-cnpg"),
+		strategyObject("MariaDB", "cozy-default-mariadb"),
+		strategyObject("Etcd", "cozy-default-etcd"),
+		strategyObject("Altinity", "cozy-default-altinity"),
+		strategyObject("Velero", "cozy-default-velero-vminstance"),
+		strategyObject("Velero", "cozy-default-velero-vmdisk"),
+		strategyObject("Kubernetes", "cozy-default-kubernetes"),
+	)
+	g.Config = BackupCredentialsConfig{}
+	g.CredentialsHelmRelease = types.NamespacedName{}
+	g.VeleroNamespace = ""
+
+	missing, forced, err := g.Check(context.Background())
+	if err != nil || forced || len(missing) != 0 {
+		t.Fatalf("missing = %v, forced = %v, err = %v, want nothing", missing, forced, err)
+	}
+	if ann := forceAnnotations(t, dyn); len(ann) != 0 {
+		t.Errorf("HelmRelease annotated in the steady state: %v", ann)
+	}
+}

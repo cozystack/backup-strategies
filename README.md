@@ -24,6 +24,7 @@ All kinds are in the API group `strategy.backups.cozystack.io`.
 | `Kafka` | Kafka metadata (Strimzi) | `backup-strategy-kafka` |
 | `Kubernetes` | tenant Kubernetes clusters | `backup-strategy-kubernetes` |
 | `Velero` | virtual machines and their disks | `backup-strategy-velero` |
+| `Snapshot` | virtual machines and their disks, as snapshots kept in the same storage (not a backup) | `backup-strategy-snapshot` |
 
 ## Layout
 
