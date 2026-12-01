@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -160,10 +161,7 @@ func TestSnapshotRestore_VMDiskRevertsInPlace(t *testing.T) {
 	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != "replicated" {
 		t.Errorf("storage class %v, want the recorded one", pvc.Spec.StorageClassName)
 	}
-	orig := &corev1.PersistentVolumeClaim{}
-	if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "vm-disk-data-orig-" + shortHash("rj")}, orig); err != nil {
-		t.Errorf("the replaced disk was not kept aside: %v", err)
-	}
+	assertPreRevertCopyDropped(t, r, "data")
 	if snapHRSuspended(t, r, "vm-disk-data") {
 		t.Errorf("the disk's HelmRelease is still suspended")
 	}
@@ -293,6 +291,7 @@ func TestSnapshotRestore_VMInstanceRevertsInPlace(t *testing.T) {
 	if s, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy"); s != "RerunOnFailure" {
 		t.Errorf("VM runStrategy %q after the revert, want the recorded RerunOnFailure", s)
 	}
+	assertPreRevertCopyDropped(t, r, "root")
 }
 
 func TestSnapshotRestore_VMRestoreFailureNamesLeftovers(t *testing.T) {
@@ -318,6 +317,8 @@ func TestSnapshotRestore_VMRestoreFailureNamesLeftovers(t *testing.T) {
 	if strings.Contains(rj.Status.Message, "Velero") {
 		t.Errorf("message %q speaks of Velero", rj.Status.Message)
 	}
+	// The copy the message names is the way back, so a failed revert keeps it.
+	assertPreRevertCopyKept(t, r, "root")
 }
 
 func TestCleanupSnapshotRestore(t *testing.T) {
@@ -328,5 +329,118 @@ func TestCleanupSnapshotRestore(t *testing.T) {
 	r.cleanupSnapshotRestore(context.Background(), rj)
 	if _, err := r.Resource(vmRestoreGVR).Namespace(snapNS).Get(context.Background(), "rj", metav1.GetOptions{}); err == nil {
 		t.Fatalf("the VirtualMachineRestore of a deleted RestoreJob was kept")
+	}
+}
+
+func origClaimName(disk string) string { return vmDiskNamePrefix + disk + "-orig-" + shortHash("rj") }
+
+func getPV(t *testing.T, r *RestoreJobReconciler, disk string) *corev1.PersistentVolume {
+	t.Helper()
+	pv := &corev1.PersistentVolume{}
+	if err := r.Get(context.Background(), client.ObjectKey{Name: "pv-" + disk}, pv); err != nil {
+		t.Fatalf("get PV of %s: %v", disk, err)
+	}
+	return pv
+}
+
+// assertPreRevertCopyDropped checks that the claim kept aside during the
+// revert is gone and its PV is back on the policy it had, so the PV
+// controller reclaims the volume instead of leaving it on Retain for good.
+func assertPreRevertCopyDropped(t *testing.T, r *RestoreJobReconciler, disk string) {
+	t.Helper()
+	err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: origClaimName(disk)}, &corev1.PersistentVolumeClaim{})
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("the claim kept aside during the revert outlived its success: %v", err)
+	}
+	pv := getPV(t, r, disk)
+	if pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimDelete {
+		t.Errorf("PV of %s left on %s, want its original Delete", disk, pv.Spec.PersistentVolumeReclaimPolicy)
+	}
+	if _, ok := pv.Annotations[originalReclaimPolicyAnnotation]; ok {
+		t.Errorf("PV of %s still records an original policy: %v", disk, pv.Annotations)
+	}
+}
+
+func assertPreRevertCopyKept(t *testing.T, r *RestoreJobReconciler, disk string) {
+	t.Helper()
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: origClaimName(disk)}, &corev1.PersistentVolumeClaim{}); err != nil {
+		t.Errorf("the claim kept aside during the revert is gone: %v", err)
+	}
+	if pv := getPV(t, r, disk); pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
+		t.Errorf("PV of the kept copy on %s, want Retain", pv.Spec.PersistentVolumeReclaimPolicy)
+	}
+}
+
+func TestSnapshotRestore_ExplicitKeepOriginalPVCKeepsTheCopy(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	objs := append(diskClaim("data"), backup, snapshotRestoreJob(`{"keepOriginalPVC":true}`, nil))
+	r := newSnapshotRestoreReconciler(objs, readyVolumeSnapshot(true), makeUnstructuredHelmRelease("vm-disk-data", snapNS, nil))
+
+	rj := runSnapshotRestore(t, r, backup, 10)
+	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
+		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+	assertPreRevertCopyKept(t, r, "data")
+}
+
+// keptCopy is the state a revert's preparation leaves: the old claim under
+// its -orig name, its PV moved to Retain with the old policy recorded.
+func keptCopy(disk, uid string) []client.Object {
+	objs := diskClaim(disk)
+	pvc := objs[0].(*corev1.PersistentVolumeClaim)
+	pvc.Name = origClaimName(disk)
+	pvc.Annotations = map[string]string{
+		originalReclaimPolicyAnnotation: string(corev1.PersistentVolumeReclaimDelete),
+		origPVCRestoreJobUIDAnnotation:  uid,
+	}
+	pv := objs[1].(*corev1.PersistentVolume)
+	pv.Annotations = map[string]string{originalReclaimPolicyAnnotation: string(corev1.PersistentVolumeReclaimDelete)}
+	pv.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+	pv.Spec.ClaimRef.Name = pvc.Name
+	return objs
+}
+
+func TestDropPreRevertCopies_LeavesAForeignCopy(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	rj := snapshotRestoreJob("", nil)
+	r := newSnapshotRestoreReconciler(append(keptCopy("data", "another-restore"), backup, rj))
+
+	if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, RestoreOptions{}); err != nil || !res.IsZero() {
+		t.Fatalf("dropPreRevertCopies = %v, %v", res, err)
+	}
+	assertPreRevertCopyKept(t, r, "data")
+}
+
+func TestDropPreRevertCopies_ResumesAndRepeats(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	rj := snapshotRestoreJob("", nil)
+	objs := keptCopy("data", snapRestoreUID)
+	// A pass that crashed after giving the PV its policy back but before
+	// deleting the claim.
+	pv := objs[1].(*corev1.PersistentVolume)
+	pv.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimDelete
+	pv.Annotations = nil
+	r := newSnapshotRestoreReconciler(append(objs, backup, rj))
+
+	for pass := range 3 {
+		if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, RestoreOptions{}); err != nil || !res.IsZero() {
+			t.Fatalf("pass %d: dropPreRevertCopies = %v, %v", pass, res, err)
+		}
+		assertPreRevertCopyDropped(t, r, "data")
+	}
+}
+
+func TestDropPreRevertCopies_LeavesAPVBoundElsewhere(t *testing.T) {
+	backup := snapshotBackup(vmDiskAppKind, "data", volumeSnapshotKind, diskResources("data"))
+	rj := snapshotRestoreJob("", nil)
+	objs := keptCopy("data", snapRestoreUID)
+	objs[1].(*corev1.PersistentVolume).Spec.ClaimRef.Name = "someone-else"
+	r := newSnapshotRestoreReconciler(append(objs, backup, rj))
+
+	if res, err := r.dropPreRevertCopies(context.Background(), rj, backup, RestoreOptions{}); err != nil || !res.IsZero() {
+		t.Fatalf("dropPreRevertCopies = %v, %v", res, err)
+	}
+	if pv := getPV(t, r, "data"); pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
+		t.Errorf("a PV bound to another claim was switched to %s", pv.Spec.PersistentVolumeReclaimPolicy)
 	}
 }
