@@ -191,6 +191,10 @@ func (r *BackupJobReconciler) reconcileSnapshot(ctx context.Context, j *backupsv
 	j.Status.BackupRef = &corev1.LocalObjectReference{Name: backup.Name}
 	j.Status.CompletedAt = &now
 	j.Status.Phase = backupsv1alpha1.BackupJobPhaseSucceeded
+	// A condition left by an earlier wait would otherwise outlive the success.
+	meta.SetStatusCondition(&j.Status.Conditions, metav1.Condition{
+		Type: "Ready", Status: metav1.ConditionTrue, Reason: "SnapshotTaken", Message: fmt.Sprintf("%s %s is ready to use", obj.GetKind(), obj.GetName()),
+	})
 	if err := r.Status().Update(ctx, j); err != nil {
 		return ctrl.Result{}, err
 	}

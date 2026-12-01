@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -138,6 +139,9 @@ func TestSnapshotRestore_VMDiskRevertsInPlace(t *testing.T) {
 	rj := runSnapshotRestore(t, r, backup, 10)
 	if rj.Status.Phase != backupsv1alpha1.RestoreJobPhaseSucceeded {
 		t.Fatalf("phase %q (%s), want Succeeded", rj.Status.Phase, rj.Status.Message)
+	}
+	if c := meta.FindStatusCondition(rj.Status.Conditions, "Ready"); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready condition %+v after the revert, want True", c)
 	}
 
 	pvc := &corev1.PersistentVolumeClaim{}

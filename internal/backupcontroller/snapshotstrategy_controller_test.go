@@ -199,6 +199,10 @@ func TestReconcileSnapshot_VMDisk(t *testing.T) {
 	if j.Status.Phase != backupsv1alpha1.BackupJobPhaseSucceeded || j.Status.BackupRef == nil {
 		t.Fatalf("job %+v, want Succeeded with a Backup", j.Status)
 	}
+	// A Ready=False left by an earlier wait must not outlive the success.
+	if c := meta.FindStatusCondition(j.Status.Conditions, "Ready"); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready condition %+v after success, want True", c)
+	}
 
 	backup := &backupsv1alpha1.Backup{}
 	if err := r.Get(context.Background(), client.ObjectKey{Namespace: snapNS, Name: "bj"}, backup); err != nil {

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -282,6 +283,9 @@ func (r *RestoreJobReconciler) markSnapshotRestoreSucceeded(ctx context.Context,
 	now := metav1.Now()
 	restoreJob.Status.CompletedAt = &now
 	restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhaseSucceeded
+	meta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
+		Type: "Ready", Status: metav1.ConditionTrue, Reason: "SnapshotRestored", Message: "reverted to the snapshot",
+	})
 	if err := r.Status().Update(ctx, restoreJob); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -480,20 +484,23 @@ func (r *RestoreJobReconciler) cleanupSnapshotRestore(ctx context.Context, resto
 // and outlives the VMDisk. The token is the RestoreJob's UID, so later passes
 // of the same job do not ask again.
 func (r *RestoreJobReconciler) forceHelmReleaseUpgrade(ctx context.Context, ns, name, token string) error {
-	hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	ann := hr.GetAnnotations()
-	if ann["reconcile.fluxcd.io/forceAt"] == token {
-		return nil
-	}
-	if ann == nil {
-		ann = map[string]string{}
-	}
-	ann["reconcile.fluxcd.io/requestedAt"] = token
-	ann["reconcile.fluxcd.io/forceAt"] = token
-	hr.SetAnnotations(ann)
-	_, err = r.Resource(helmReleaseGVR).Namespace(ns).Update(ctx, hr, metav1.UpdateOptions{})
-	return err
+	// helm-controller writes the release right after it is resumed, so a single read-update loses the race often enough to warn for nothing.
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		hr, err := r.Resource(helmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		ann := hr.GetAnnotations()
+		if ann["reconcile.fluxcd.io/forceAt"] == token {
+			return nil
+		}
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		ann["reconcile.fluxcd.io/requestedAt"] = token
+		ann["reconcile.fluxcd.io/forceAt"] = token
+		hr.SetAnnotations(ann)
+		_, err = r.Resource(helmReleaseGVR).Namespace(ns).Update(ctx, hr, metav1.UpdateOptions{})
+		return err
+	})
 }
