@@ -194,9 +194,10 @@ func TestSnapshotRestore_RefusesWhatItDoesNotSupport(t *testing.T) {
 		target *corev1.TypedLocalObjectReference
 		want   string
 	}{
-		{name: "into a new VMDisk", kind: vmDiskAppKind, target: &corev1.TypedLocalObjectReference{Kind: vmDiskAppKind, Name: "copy"}, want: "not supported yet"},
 		{name: "a VM under another name", kind: vmInstanceKind, target: &corev1.TypedLocalObjectReference{Kind: vmInstanceKind, Name: "copy"}, want: "not supported"},
 		{name: "into another namespace", kind: vmDiskAppKind, opts: `{"targetNamespace":"tenant-other"}`, want: "its own namespace"},
+		{name: "a new disk in another namespace", kind: vmDiskAppKind, opts: `{"targetNamespace":"tenant-other"}`,
+			target: &corev1.TypedLocalObjectReference{Kind: vmDiskAppKind, Name: "copy"}, want: "its own namespace"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			objKind := volumeSnapshotKind
