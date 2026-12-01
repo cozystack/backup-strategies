@@ -76,6 +76,7 @@ Without `--strategies` the binary runs every driver, which is the previous singl
 | `backup-strategy-kafka` | `Kafka` | `cozy-default-kafka`, binding for `Kafka` |
 | `backup-strategy-kubernetes` | `Kubernetes` | `cozy-default-kubernetes`, binding for `Kubernetes` |
 | `backup-strategy-velero` | `Velero` | the `cozy-default` BackupStorageLocation, `cozy-default-velero-vminstance` and `-vmdisk`, bindings for `VMInstance` and `VMDisk`, credentials for `cozy-velero` |
+| `backup-strategy-snapshot` | `Snapshot` | `cozy-default-snapshot` and the `snapshot` class, bindings for `VMInstance` and `VMDisk`; not part of `cozy-default`, since a snapshot stays in the storage it was taken from |
 
 Every chart owns the CRD of its kind, a ServiceAccount, a ClusterRole with only the rules its driver uses, its default Strategy object and a `BackupClass` fragment labelled `backups.cozystack.io/class=cozy-default`. The base chart keeps the name, namespace and release name of the chart it replaces, which keeps the `Bucket` under the same Helm release across the upgrade.
 

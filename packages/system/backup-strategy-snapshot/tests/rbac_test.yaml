@@ -1,0 +1,68 @@
+suite: RBAC of the Snapshot strategy controller
+
+templates:
+  - templates/controller.yaml
+
+release:
+  name: backup-strategy-snapshot
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "ClusterRole is the chart's own and reads only its strategy kind"
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: metadata.name
+          value: backups.cozystack.io:strategy-controller:snapshot
+      - equal:
+          path: rules[?(@.apiGroups[0]=="strategy.backups.cozystack.io")].resources
+          value: ["snapshots"]
+
+  - it: "takes and reverts snapshots: VolumeSnapshots, VM snapshots and restores, claims"
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.storage.k8s.io"]
+            resources: ["volumesnapshots"]
+            verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.storage.k8s.io"]
+            resources: ["volumesnapshotclasses"]
+            verbs: ["get", "list"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["snapshot.kubevirt.io"]
+            resources: ["virtualmachinesnapshots", "virtualmachinerestores"]
+            verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["kubevirt.io"]
+            resources: ["virtualmachines"]
+            verbs: ["get", "update"]
+
+  - it: "least privilege: nothing of Velero, no batch Jobs, no wildcard"
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="velero.io")]
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="batch")]
+      - notExists:
+          path: rules[?(@.resources[0]=="*")]
+      # Snapshot content is KubeVirt's to manage; the driver deletes the
+      # VirtualMachineSnapshot and KubeVirt deletes its content.
+      - notContains:
+          path: rules[?(@.apiGroups[0]=="snapshot.kubevirt.io")].resources
+          content: virtualmachinesnapshotcontents

@@ -70,6 +70,13 @@ var drivers = map[string]driver{
 		sweepFailedJob: (*BackupJobReconciler).deleteFailedJobVeleroBackups,
 		addToScheme:    []func(*runtime.Scheme) error{velerov1.AddToScheme},
 	},
+	strategyv1alpha1.SnapshotStrategyKind: {
+		backup:         (*BackupJobReconciler).reconcileSnapshot,
+		restore:        (*RestoreJobReconciler).reconcileSnapshotRestore,
+		cleanupBackup:  errOnly((*BackupReconciler).cleanupSnapshotBackup),
+		cleanupRestore: (*RestoreJobReconciler).cleanupSnapshotRestore,
+		sweepFailedJob: (*BackupJobReconciler).deleteFailedJobSnapshot,
+	},
 	strategyv1alpha1.CNPGStrategyKind: {
 		backup:        (*BackupJobReconciler).reconcileCNPG,
 		restore:       (*RestoreJobReconciler).reconcileCNPGRestore,
