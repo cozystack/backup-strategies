@@ -1,15 +1,21 @@
 {{- define "backup-strategy.rules" -}}
 - apiGroups: ["apps.cozystack.io"]
-  resources: ["vminstances", "vmdisks"]
+  resources: ["vminstances"]
   verbs: ["get"]
+# A disk snapshot restored into a new VMDisk creates that VMDisk, and deletes
+# it again only when the restore fails or its RestoreJob is deleted unfinished.
+- apiGroups: ["apps.cozystack.io"]
+  resources: ["vmdisks"]
+  verbs: ["get", "create", "delete"]
 # A VMInstance snapshot reads the address of the VM from its virt-launcher
 # Pod, and an in-place revert waits for the Pods using a disk to go.
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["get", "list", "watch"]
 # A snapshot is taken of a disk's claim, and a revert keeps the claim aside
-# and creates a new one from the snapshot. The driver of a volume is read
-# from its PersistentVolume, or from its StorageClass while it is unbound.
+# and creates a new one from the snapshot, as does a restore into a new disk.
+# The driver of a volume is read from its PersistentVolume, or from its
+# StorageClass while it is unbound.
 - apiGroups: [""]
   resources: ["persistentvolumeclaims"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
