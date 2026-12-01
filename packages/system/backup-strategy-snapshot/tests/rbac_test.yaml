@@ -50,6 +50,30 @@ tests:
             resources: ["virtualmachines"]
             verbs: ["get", "update"]
 
+  - it: "restores a disk snapshot into a new VMDisk, and only reads VMInstances"
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps.cozystack.io"]
+            resources: ["vmdisks"]
+            verbs: ["get", "create", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps.cozystack.io"]
+            resources: ["vminstances"]
+            verbs: ["get"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["persistentvolumeclaims"]
+            verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
   - it: "least privilege: nothing of Velero, no batch Jobs, no wildcard"
     documentSelector:
       path: kind

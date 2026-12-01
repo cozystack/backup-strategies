@@ -36,7 +36,7 @@ const (
 )
 
 // reconcileSnapshotRestore reverts a VMDisk or a VMInstance in place to a
-// Snapshot Backup.
+// Snapshot Backup, or restores a VMDisk snapshot into a new VMDisk.
 func (r *RestoreJobReconciler) reconcileSnapshotRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, backup *backupsv1alpha1.Backup) (ctrl.Result, error) {
 	opts, err := parseRestoreOptions(restoreJob.Spec.Options)
 	if err != nil {
@@ -51,11 +51,7 @@ func (r *RestoreJobReconciler) reconcileSnapshotRestore(ctx context.Context, res
 	case target.AppKind != appKind:
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
 			"a %s snapshot cannot be restored into a %s", appKind, target.AppKind))
-	case target.IsRenamed && appKind == vmDiskAppKind:
-		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
-			"restoring a VMDisk snapshot into a new VMDisk (%q) is not supported yet; omit targetApplicationRef to revert %q in place",
-			target.AppName, backup.Spec.ApplicationRef.Name))
-	case target.IsRenamed:
+	case target.IsRenamed && appKind != vmDiskAppKind:
 		return r.markRestoreJobFailed(ctx, restoreJob, fmt.Sprintf(
 			"restoring a %s snapshot under another name (%q) is not supported; omit targetApplicationRef to revert %q in place",
 			appKind, target.AppName, backup.Spec.ApplicationRef.Name))
@@ -80,6 +76,9 @@ func (r *RestoreJobReconciler) reconcileSnapshotRestore(ctx context.Context, res
 		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 	}
 
+	if target.IsRenamed {
+		return r.restoreDiskSnapshotToNewDisk(ctx, restoreJob, backup, snapName, target.AppName)
+	}
 	if appKind == vmDiskAppKind {
 		return r.revertDiskSnapshot(ctx, restoreJob, backup, snapName, target, opts)
 	}
@@ -171,7 +170,7 @@ func (r *RestoreJobReconciler) revertDiskSnapshot(ctx context.Context, restoreJo
 		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "ResumeRelease", fmt.Sprintf("Failed to request an upgrade of HelmRelease %s: %v", dv.DataVolumeName, err))
 		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 	}
-	return r.markSnapshotRestoreSucceeded(ctx, restoreJob)
+	return r.markSnapshotRestoreSucceeded(ctx, restoreJob, "reverted to the snapshot")
 }
 
 // revertVMSnapshot halts the VM and has KubeVirt restore every volume of its
@@ -276,15 +275,15 @@ func (r *RestoreJobReconciler) revertVMSnapshot(ctx context.Context, restoreJob 
 		r.Recorder.Event(restoreJob, corev1.EventTypeWarning, "StartVM", fmt.Sprintf("Failed to start VM %s: %v", vmName, err))
 		return ctrl.Result{RequeueAfter: defaultRestoreRequeueAfter}, nil
 	}
-	return r.markSnapshotRestoreSucceeded(ctx, restoreJob)
+	return r.markSnapshotRestoreSucceeded(ctx, restoreJob, "reverted to the snapshot")
 }
 
-func (r *RestoreJobReconciler) markSnapshotRestoreSucceeded(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) (ctrl.Result, error) {
+func (r *RestoreJobReconciler) markSnapshotRestoreSucceeded(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob, message string) (ctrl.Result, error) {
 	now := metav1.Now()
 	restoreJob.Status.CompletedAt = &now
 	restoreJob.Status.Phase = backupsv1alpha1.RestoreJobPhaseSucceeded
 	meta.SetStatusCondition(&restoreJob.Status.Conditions, metav1.Condition{
-		Type: "Ready", Status: metav1.ConditionTrue, Reason: "SnapshotRestored", Message: "reverted to the snapshot",
+		Type: "Ready", Status: metav1.ConditionTrue, Reason: "SnapshotRestored", Message: message,
 	})
 	if err := r.Status().Update(ctx, restoreJob); err != nil {
 		return ctrl.Result{}, err
@@ -467,6 +466,7 @@ func (r *RestoreJobReconciler) restoreVMRunStrategy(ctx context.Context, restore
 // RestoreJob. A completed one only records history, and one still running
 // would rewrite a VM nobody is following any more.
 func (r *RestoreJobReconciler) cleanupSnapshotRestore(ctx context.Context, restoreJob *backupsv1alpha1.RestoreJob) {
+	r.cleanupUnfinishedNewDisk(ctx, restoreJob)
 	vmr, err := r.Resource(vmRestoreGVR).Namespace(restoreJob.Namespace).Get(ctx, restoreJob.Name, metav1.GetOptions{})
 	if err != nil || vmr.GetAnnotations()[restoredByRestoreJobUIDAnnotation] != string(restoreJob.UID) {
 		return
