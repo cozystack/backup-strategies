@@ -54,7 +54,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: "the default Strategy renders the values and the endpoint annotation"
+  - it: "the default Strategy renders the values and no bucket endpoint"
     set:
       backupStorage.bucketNameOverride: offline
       snapshot.volumeSnapshotClassName: linstor-snapshots
@@ -72,7 +72,9 @@ tests:
       - equal:
           path: spec.failureDeadline
           value: 2m
-      - exists:
+      # Nothing ties a snapshot to the platform bucket; an endpoint stamp
+      # would only make the default-objects check compare it.
+      - notExists:
           path: metadata.annotations["backups.cozystack.io/endpoint"]
 
   - it: "an empty class name is left out, so the driver picks the disk driver's default"

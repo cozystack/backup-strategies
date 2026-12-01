@@ -39,3 +39,23 @@ tests:
           content:
             name: BACKUP_DEFAULT_OBJECTS_BACKUPCLASS
             value: snapshot
+
+  # A snapshot never touches the platform bucket. With bucket settings the
+  # controller would copy the bucket credentials into every tenant before a
+  # job and wait for them before rendering its default Strategy, so a cluster
+  # without a provisioned bucket could take no snapshot at all.
+  - it: "gets no platform bucket settings"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_STORAGE_SECRET_NAME
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_STORAGE_CREDS_SECRET_NAME

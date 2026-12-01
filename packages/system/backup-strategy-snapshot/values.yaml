@@ -7,6 +7,10 @@ strategy:
   # platform default class must not route to it.
   class: snapshot
   backupClass: snapshot
+  # A snapshot stays in the storage it was taken from: the controller gets no
+  # platform bucket settings, so it neither waits for the bucket nor copies its
+  # credentials into tenants.
+  usesBackupStorage: false
   bindings:
   - application: VMInstance
     strategy: cozy-default-snapshot
