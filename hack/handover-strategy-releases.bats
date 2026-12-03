@@ -151,3 +151,29 @@ handed_over() {
     false
   fi
 }
+
+# Each read the script relies on, failed on its own. A failed read must stop
+# the run rather than pass for an absent object and report success.
+@test "a read the API server does not answer fails the run" {
+  for read in \
+    "get secrets" \
+    "get deployment backupstrategy-controller" \
+    "get customresourcedefinitions --output=name" \
+    "get customresourcedefinition backupstoragelocations.velero.io" \
+    "get customresourcedefinition backupclasses.backups.cozystack.io" \
+    "jsonpath={.spec.strategies}" \
+    "customresourcedefinition cnpgs.$GROUP --ignore-not-found" \
+    "get cnpgs.$GROUP --output=name" \
+    "backupstoragelocations.velero.io cozy-default --ignore-not-found"; do
+    cluster
+    printf '%s' "$read" > "$FAKE_STATE/fail-read"
+    run sh "$SCRIPT"
+    if [ "$status" -eq 0 ]; then
+      echo "FAIL: a failed '$read' still ended the run with success: $output"
+      false
+    fi
+    case "$output" in
+      *"handover complete"*) echo "FAIL: a failed '$read' reported completion"; false ;;
+    esac
+  done
+}
