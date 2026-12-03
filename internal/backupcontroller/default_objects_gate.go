@@ -237,7 +237,11 @@ func (g *DefaultObjectsGate) SetupWithManager(mgr ctrl.Manager) error {
 
 func (g *DefaultObjectsGate) Start(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("default-objects-gate")
-	if (g.BackupClassName == "" && len(g.Strategies) == 0) || g.HelmRelease.Name == "" || g.HelmRelease.Namespace == "" || !g.Config.IsEnabled() {
+	// No bucket settings is not a reason to stay off: a strategy that writes
+	// nothing to the platform bucket (Snapshot) has none, and its default
+	// objects still need the forced upgrade that renders them on a first
+	// install. Check switches to checkObjectsOnly for it.
+	if (g.BackupClassName == "" && len(g.Strategies) == 0) || g.HelmRelease.Name == "" || g.HelmRelease.Namespace == "" {
 		logger.V(1).Info("default backup objects gate disabled",
 			"backupClass", g.BackupClassName,
 			"helmRelease", g.HelmRelease.String(),

@@ -1401,3 +1401,36 @@ func TestCheckWithoutBucketSettingsNoopWhenAllPresent(t *testing.T) {
 		t.Errorf("HelmRelease annotated in the steady state: %v", ann)
 	}
 }
+
+// TestStartRunsWithoutBucketSettings pins that the runnable itself does not
+// switch off for a strategy with no bucket settings: Check handles that case,
+// so a Start that returned early left a first-install Snapshot release without
+// its default Strategy for good.
+func TestStartRunsWithoutBucketSettings(t *testing.T) {
+	g, dyn := newGate(t, []client.Object{cozyDefaultBackupClass()}, helmReleaseObject())
+	g.Config = BackupCredentialsConfig{}
+	g.CredentialsHelmRelease = types.NamespacedName{}
+	g.CredentialsCOSISecretName = ""
+	g.VeleroNamespace = ""
+	g.Period = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- g.Start(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for forceAnnotations(t, dyn)["reconcile.fluxcd.io/forceAt"] == "" {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("Start did not force the release without bucket settings")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Start returned early: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+}
