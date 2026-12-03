@@ -111,6 +111,11 @@ spec:
         - --zap-log-level=info
         {{- end }}
         env:
+        {{- /* A strategy that keeps its data where it was taken (Snapshot)
+               gets no bucket settings: with none, the controller neither
+               copies the bucket credentials into tenants before a job nor
+               waits for them before rendering its default objects. */}}
+        {{- if ne .Values.strategy.usesBackupStorage false }}
         - name: BACKUP_STORAGE_SECRET_NAMESPACE
           value: {{ .Values.backupStorage.namespace | quote }}
         - name: BACKUP_STORAGE_SECRET_NAME
@@ -126,6 +131,7 @@ spec:
         {{- with .Values.backupStorage.systemNamespaces }}
         - name: BACKUP_STORAGE_SYSTEM_NAMESPACES
           value: {{ . | join "," | quote }}
+        {{- end }}
         {{- end }}
         {{- if and .Values.backupStorage.reconcileDefaultObjects (or .Values.strategy.backupClass .Values.strategy.defaultStrategies) }}
         # The default objects of this chart are rendered behind a lookup of

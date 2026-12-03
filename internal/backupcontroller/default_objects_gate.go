@@ -237,7 +237,11 @@ func (g *DefaultObjectsGate) SetupWithManager(mgr ctrl.Manager) error {
 
 func (g *DefaultObjectsGate) Start(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("default-objects-gate")
-	if (g.BackupClassName == "" && len(g.Strategies) == 0) || g.HelmRelease.Name == "" || g.HelmRelease.Namespace == "" || !g.Config.IsEnabled() {
+	// No bucket settings is not a reason to stay off: a strategy that writes
+	// nothing to the platform bucket (Snapshot) has none, and its default
+	// objects still need the forced upgrade that renders them on a first
+	// install. Check switches to checkObjectsOnly for it.
+	if (g.BackupClassName == "" && len(g.Strategies) == 0) || g.HelmRelease.Name == "" || g.HelmRelease.Namespace == "" {
 		logger.V(1).Info("default backup objects gate disabled",
 			"backupClass", g.BackupClassName,
 			"helmRelease", g.HelmRelease.String(),
@@ -351,6 +355,9 @@ func (g *DefaultObjectsGate) forcedReleasesFor(missing []string) []string {
 // projector's source Secret rather than from the BucketClaim, so the gate
 // needs no objectstorage RBAC and works for the external-S3 path too.
 func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) {
+	if !g.Config.IsEnabled() {
+		return g.checkObjectsOnly(ctx)
+	}
 	src := &corev1.Secret{}
 	if err := g.Client.Get(ctx, types.NamespacedName{Namespace: g.Config.SourceNamespace, Name: g.Config.SourceSecretName}, src); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -430,6 +437,35 @@ func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) 
 		errs = append(errs, err)
 	}
 	return needed, forced, errors.Join(errs...)
+}
+
+// checkObjectsOnly is Check for a strategy that writes nothing to the platform
+// bucket, such as Snapshot: there is no credentials Secret to wait for and no
+// endpoint to compare, so the only thing left to repair is a routed object the
+// first install could not render because its CRD came with the same release.
+func (g *DefaultObjectsGate) checkObjectsOnly(ctx context.Context) ([]string, bool, error) {
+	backupClass := &backupsv1alpha1.BackupClass{}
+	if g.BackupClassName != "" {
+		if err := g.Client.Get(ctx, client.ObjectKey{Name: g.BackupClassName}, backupClass); err != nil {
+			defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
+			return nil, false, fmt.Errorf("get BackupClass %s: %w", g.BackupClassName, err)
+		}
+	}
+	for _, ref := range g.Strategies {
+		backupClass.Spec.Strategies = append(backupClass.Spec.Strategies, backupsv1alpha1.BackupClassStrategy{StrategyRef: ref})
+	}
+	state, err := g.inspectObjects(ctx, backupClass, "")
+	if err != nil {
+		defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
+		return nil, false, err
+	}
+	defaultObjectsMissing.WithLabelValues(g.BackupClassName).Set(float64(len(state.missing)))
+	if len(state.missing) == 0 {
+		return nil, false, nil
+	}
+	sort.Strings(state.missing)
+	_, forced, err := g.force(ctx, g.HelmRelease, &g.lastForce, state.missing)
+	return state.missing, forced, err
 }
 
 // staleCredentials reports the credentials Secret, formatted for logs, when

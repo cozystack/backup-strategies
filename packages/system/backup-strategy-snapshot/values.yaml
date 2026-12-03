@@ -1,0 +1,57 @@
+strategy:
+  kind: Snapshot
+  resource: snapshots
+  name: backup-strategy-snapshot
+  # A class of its own rather than a fragment of cozy-default: a snapshot
+  # stays in the storage it was taken from, so it is not a backup, and the
+  # platform default class must not route to it.
+  class: snapshot
+  backupClass: snapshot
+  # A snapshot stays in the storage it was taken from: the controller gets no
+  # platform bucket settings, so it neither waits for the bucket nor copies its
+  # credentials into tenants.
+  usesBackupStorage: false
+  bindings:
+  - application: VMInstance
+    strategy: cozy-default-snapshot
+  - application: VMDisk
+    strategy: cozy-default-snapshot
+# snapshot configures the default Snapshot strategy, cozy-default-snapshot.
+snapshot:
+  # VolumeSnapshotClass of a VMDisk snapshot. Empty selects the default class
+  # of the disk's CSI driver.
+  volumeSnapshotClassName: ""
+  # How long KubeVirt may take to snapshot a VMInstance, the guest filesystems
+  # frozen included, before it fails the snapshot and thaws the guest.
+  failureDeadline: 5m
+backupStrategyController:
+  image: "ghcr.io/cozystack/backup-strategies/backupstrategy-controller:latest"
+  replicas: 2
+  debug: false
+  metrics:
+    enabled: true
+    bindAddress: ":8443"
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+# backupStorage locates the platform bucket. A snapshot writes nothing to it,
+# but the controller template of every strategy chart reads these keys, and
+# the default-objects check uses them to tell when to re-render this chart.
+# The backupstrategy-controller chart's values.yaml documents every key; the
+# two charts must be given the same values.
+backupStorage:
+  provisionBucket: true
+  namespace: tenant-root
+  bucketName: cozy-backups
+  bucketNameOverride: ""
+  endpoint: http://seaweedfs-s3.tenant-root.svc.cozy.local:8333
+  region: us-east-1
+  forcePathStyle: true
+  systemSecretName: bucket-cozy-backups-system-credentials
+  endpointCASecretName: ""
+  insecureSkipTLSVerify: false
+  reconcileDefaultObjects: true

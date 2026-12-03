@@ -1353,3 +1353,84 @@ func TestCheckForcesStaleCredentialsWhenObjectsUnreadable(t *testing.T) {
 		})
 	}
 }
+
+// A strategy that writes nothing to the platform bucket (Snapshot) runs with no
+// bucket settings. Its default object is held back on a first install, like
+// the others, but there is no credentials Secret to wait for: the gate has to
+// force the upgrade that renders it rather than wait for a bucket that may
+// never be provisioned.
+func TestCheckWithoutBucketSettingsForcesMissingObjects(t *testing.T) {
+	g, dyn := newGate(t, []client.Object{cozyDefaultBackupClass()}, helmReleaseObject())
+	g.Config = BackupCredentialsConfig{}
+	g.CredentialsHelmRelease = types.NamespacedName{}
+	g.CredentialsCOSISecretName = ""
+	g.VeleroNamespace = ""
+
+	missing, forced, err := g.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !forced || len(missing) == 0 {
+		t.Fatalf("missing = %v, forced = %v, want the absent default objects forced", missing, forced)
+	}
+	if ann := forceAnnotations(t, dyn); ann["reconcile.fluxcd.io/forceAt"] == "" {
+		t.Errorf("release not forced: %v", ann)
+	}
+}
+
+func TestCheckWithoutBucketSettingsNoopWhenAllPresent(t *testing.T) {
+	g, dyn := newGate(t, []client.Object{cozyDefaultBackupClass()},
+		helmReleaseObject(),
+		strategyObject("CNPG", "cozy-default-cnpg"),
+		strategyObject("MariaDB", "cozy-default-mariadb"),
+		strategyObject("Etcd", "cozy-default-etcd"),
+		strategyObject("Altinity", "cozy-default-altinity"),
+		strategyObject("Velero", "cozy-default-velero-vminstance"),
+		strategyObject("Velero", "cozy-default-velero-vmdisk"),
+		strategyObject("Kubernetes", "cozy-default-kubernetes"),
+	)
+	g.Config = BackupCredentialsConfig{}
+	g.CredentialsHelmRelease = types.NamespacedName{}
+	g.VeleroNamespace = ""
+
+	missing, forced, err := g.Check(context.Background())
+	if err != nil || forced || len(missing) != 0 {
+		t.Fatalf("missing = %v, forced = %v, err = %v, want nothing", missing, forced, err)
+	}
+	if ann := forceAnnotations(t, dyn); len(ann) != 0 {
+		t.Errorf("HelmRelease annotated in the steady state: %v", ann)
+	}
+}
+
+// TestStartRunsWithoutBucketSettings pins that the runnable itself does not
+// switch off for a strategy with no bucket settings: Check handles that case,
+// so a Start that returned early left a first-install Snapshot release without
+// its default Strategy for good.
+func TestStartRunsWithoutBucketSettings(t *testing.T) {
+	g, dyn := newGate(t, []client.Object{cozyDefaultBackupClass()}, helmReleaseObject())
+	g.Config = BackupCredentialsConfig{}
+	g.CredentialsHelmRelease = types.NamespacedName{}
+	g.CredentialsCOSISecretName = ""
+	g.VeleroNamespace = ""
+	g.Period = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- g.Start(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for forceAnnotations(t, dyn)["reconcile.fluxcd.io/forceAt"] == "" {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("Start did not force the release without bucket settings")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Start returned early: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+}

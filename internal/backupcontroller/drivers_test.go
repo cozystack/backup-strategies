@@ -49,6 +49,7 @@ func TestStrategyKinds(t *testing.T) {
 		strategyv1alpha1.MongoDBStrategyKind,
 		strategyv1alpha1.RabbitmqStrategyKind,
 		strategyv1alpha1.RedisStrategyKind,
+		strategyv1alpha1.SnapshotStrategyKind,
 		strategyv1alpha1.VeleroStrategyKind,
 	}
 	slices.Sort(want)
