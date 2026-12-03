@@ -180,7 +180,8 @@ $name/$tpl: $obj does not gate on crdEstablished for $crd"
 # backups.cozystack.io/endpoint annotation, because the endpoint itself sits at
 # a different path in every kind. An object a chart renders without it counts
 # as stale on every check, so a new template that forgets it would force its
-# release every MinForceInterval forever.
+# release every MinForceInterval forever. A Snapshot writes nothing to the
+# bucket, so it has no endpoint to render and the gate never compares one.
 @test "every rendered Strategy CR and the Velero BSL carry the rendered endpoint annotation" {
   tmp=$(mktemp -d)
   : > "$tmp/objs.txt"
@@ -192,7 +193,7 @@ $name/$tpl: $obj does not gate on crdEstablished for $crd"
       --set backupStorage.endpoint=https://s3.example.org
 
     find "$tmp/$name" -name '*.yaml' | sort | while read -r f; do
-      yq eval-all "select((.apiVersion // \"\" | test(\"^${STRATEGY_API}\")) or .kind == \"BackupStorageLocation\") | .kind + \"/\" + .metadata.name + \" \" + (.metadata.annotations[\"backups.cozystack.io/endpoint\"] // \"<none>\")" "$f" \
+      yq eval-all "select(((.apiVersion // \"\" | test(\"^${STRATEGY_API}\")) and .kind != \"Snapshot\") or .kind == \"BackupStorageLocation\") | .kind + \"/\" + .metadata.name + \" \" + (.metadata.annotations[\"backups.cozystack.io/endpoint\"] // \"<none>\")" "$f" \
         | sed "s#^#$name/$(basename "$f") #"
     done >> "$tmp/objs.txt"
   done
