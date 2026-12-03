@@ -30,6 +30,14 @@ tests:
           path: metadata.namespace
           value: tenant-root
         template: templates/bucket.yaml
+      # The system user is a platform account: its keys stay in the Secret
+      # this controller reads, and no tenant credential can rotate them.
+      - equal:
+          path: spec.users.system
+          value:
+            readonly: false
+            platform: true
+        template: templates/bucket.yaml
 
   - it: "cozy-default BackupClass is the Day-1 tenant interface: renders unconditionally and binds nothing itself"
     asserts:
