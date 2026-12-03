@@ -1,11 +1,11 @@
 #!/usr/bin/env bats
 # A strategy CRD that inlines the upstream pod schema adds about 600 KB, and
-# backupstrategy-controller stores each CRD twice in every Helm release
-# revision, inside one Secret capped at 1 MiB. Three of them did once, and the
-# upgrade that renders the default strategies failed with "Too long". Pod
-# templates in api/backups/strategy are therefore Schemaless with
-# PreserveUnknownFields (see the package doc there). hack/helm-release-size.bats
-# catches the total; this names the field that caused it.
+# Helm stores a chart's CRDs twice in every release revision, inside one Secret
+# capped at 1 MiB. Three of them did once, when a single chart shipped every
+# strategy CRD, and the upgrade that renders the default strategies failed with
+# "Too long". Pod templates in api/strategy are therefore Schemaless with
+# PreserveUnknownFields (see the package doc there). This names the field that
+# brings the schema back.
 #
 # Harness compatibility note: CI runs this file under Bats through
 # `make bats-unit-tests`. It also remains compatible with the narrower legacy
@@ -17,12 +17,14 @@
 
 load test_helper
 
-DEFS=packages/system/backupstrategy-controller/definitions
+# Every strategy chart ships the CRD of its own kind under definitions/.
+DEFS='packages/system/*/definitions'
 
 @test "no strategy CRD inlines a pod schema" {
   tmp=$(mktemp -d)
   n=0
-  for f in "$DEFS"/strategy.backups.cozystack.io_*.yaml; do
+  for f in $DEFS/strategy.backups.cozystack.io_*.yaml; do
+    [ -f "$f" ] || continue
     n=$((n + 1))
     # A PodSpec is the object whose containers[] items carry an image field;
     # report the property path that holds it, so the message names the field.

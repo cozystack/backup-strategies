@@ -81,11 +81,6 @@ Cilium egress policy and stay a manual / dev-cluster flow.
 
 ## Automated e2e
 
-The Chainsaw suite at `hack/e2e-chainsaw/mongodb/` drives this same `run-all.sh`
-as a second test (`mongodb-2-backup-roundtrip`), selected by Test-Impact
-Analysis whenever the mongodb app or the suite changes, and on every release
-cut. It runs in `tenant-root` against the in-cluster seaweedfs endpoint — the
-isolated e2e tenant cannot reach it across the Cilium egress policy, and the
-external ingress endpoint is an unroutable placeholder in the sandbox.
+The Chainsaw suite at `hack/e2e-chainsaw/backup-mongodb/` drives this same `run-all.sh` as `mongodb-2-backup-roundtrip`, nightly, against the newest Cozystack release. It runs in `tenant-root` against the in-cluster seaweedfs endpoint — the isolated e2e tenant cannot reach it across the Cilium egress policy, and the external ingress endpoint is an unroutable placeholder in the sandbox.
 
 It drives `run-all.sh` with `SKIP_RESTORE=1` and stops once the BackupJob succeeds, so the restore steps are not covered by CI while #3832 is open: a to-copy restore replays the source cluster's system users into the target, after which the target's own credentials no longer authenticate and the sentinel cannot be read back.

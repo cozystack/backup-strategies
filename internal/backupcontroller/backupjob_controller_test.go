@@ -3,12 +3,12 @@ package backupcontroller
 
 import (
 	"context"
-	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -18,46 +18,9 @@ import (
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
-
-// TestSupportedBackupStrategyKindsMatchesDispatch pins every Kind that the
-// BackupJob reconciler's dispatch switch handles. Before the fix the
-// unsupported-strategy log payload was hand-maintained inline next to the
-// switch and silently dropped AltinityStrategyKind when MariaDB was added,
-// which misled operators staring at the message and trying to figure out
-// which strategies the controller actually supports. The single
-// supportedBackupStrategyKinds() source of truth keeps log and dispatch in
-// lockstep; this test fails the moment a new strategy is added to either
-// half but not the other.
-func TestSupportedBackupStrategyKindsMatchesDispatch(t *testing.T) {
-	got := append([]string(nil), supportedBackupStrategyKinds()...)
-	want := []string{
-		strategyv1alpha1.JobStrategyKind,
-		strategyv1alpha1.VeleroStrategyKind,
-		strategyv1alpha1.CNPGStrategyKind,
-		strategyv1alpha1.AltinityStrategyKind,
-		strategyv1alpha1.MariaDBStrategyKind,
-		strategyv1alpha1.MongoDBStrategyKind,
-		strategyv1alpha1.FoundationDBStrategyKind,
-		strategyv1alpha1.EtcdStrategyKind,
-		strategyv1alpha1.RabbitmqStrategyKind,
-		strategyv1alpha1.RedisStrategyKind,
-		strategyv1alpha1.KafkaStrategyKind,
-		strategyv1alpha1.KubernetesStrategyKind,
-	}
-	sort.Strings(got)
-	sort.Strings(want)
-	if len(got) != len(want) {
-		t.Fatalf("supportedBackupStrategyKinds: got %d kinds %v, want %d %v", len(got), got, len(want), want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("supportedBackupStrategyKinds[%d]: got %q, want %q", i, got[i], want[i])
-		}
-	}
-}
 
 // TestMarkBackupJobFailed_DoesNotAppendDuplicateReady locks in the fix:
 // markBackupJobFailed used to `append` to Status.Conditions, which violates
@@ -234,12 +197,12 @@ func TestReconcile_SkipsProjection_ForeignAPIGroup(t *testing.T) {
 	}
 }
 
-// TestReconcile_NoMatchingStrategy_IsTerminal covers round-8 blocker #2:
-// a BackupJob whose BackupClass does not bind a strategy for the
-// applicationRef Kind (the documented FoundationDB-vs-cozy-default case)
-// must transition to Phase=Failed with a clear message instead of being
-// requeued forever by controller-runtime's default error-handling.
-func TestReconcile_NoMatchingStrategy_IsTerminal(t *testing.T) {
+// TestReconcile_NoMatchingStrategy_IsLeftToTheCore: a BackupJob whose
+// BackupClass does not bind a strategy for the applicationRef Kind (the
+// documented FoundationDB-vs-cozy-default case) belongs to no driver. The
+// core controller fails it; a driver that wrote to it too would race every
+// other driver doing the same.
+func TestReconcile_NoMatchingStrategy_IsLeftToTheCore(t *testing.T) {
 	appsGroup := "apps.cozystack.io"
 	bc := &backupsv1alpha1.BackupClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "cozy-default"},
@@ -270,30 +233,27 @@ func TestReconcile_NoMatchingStrategy_IsTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if res.RequeueAfter != 0 || res.Requeue {
-		t.Fatalf("expected terminal Failed with no requeue, got %+v", res)
+	if res != (reconcile.Result{}) {
+		t.Fatalf("expected an empty result, got %+v", res)
 	}
 	got := &backupsv1alpha1.BackupJob{}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant-acme", Name: "fdb-bj"}, got); err != nil {
 		t.Fatalf("get BackupJob: %v", err)
 	}
-	if got.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed {
-		t.Fatalf("expected Phase=Failed, got %q", got.Status.Phase)
-	}
-	if !strings.Contains(got.Status.Message, "does not bind a strategy") {
-		t.Errorf("expected misbinding message, got %q", got.Status.Message)
+	if !apiequality.Semantic.DeepEqual(got.Status, backupsv1alpha1.BackupJobStatus{}) {
+		t.Fatalf("expected no status write, got %+v", got.Status)
 	}
 }
 
-// TestReconcile_BackupClassNotFound_IsTransient covers round-12 blocker
-// #3: a BackupJob referencing a BackupClass that does not exist must
-// requeue with Ready=False/BackupClassNotFound, not return a bare
-// apiserver error that controller-runtime will log at Error level on
-// every backoff cycle. The cozy-default BackupClass is gated on a
-// populated BucketClaim status, so on a fresh-cluster bootstrap the
-// BackupClass legitimately does not exist for a window — tenant
-// BackupJobs filed during that window need a clear status signal.
-func TestReconcile_BackupClassNotFound_IsTransient(t *testing.T) {
+// TestReconcile_BackupClassNotFound_RequeuesWithoutWriting: a BackupJob
+// referencing a BackupClass that does not exist yet must be retried, not
+// returned as a bare apiserver error that controller-runtime logs at Error
+// level on every backoff cycle. The cozy-default BackupClass is gated on a
+// populated BucketClaim status, so on a fresh-cluster bootstrap it
+// legitimately does not exist for a window. The core controller reports the
+// condition; the driver cannot tell whether the job is its own and stays
+// silent.
+func TestReconcile_BackupClassNotFound_RequeuesWithoutWriting(t *testing.T) {
 	appsGroup := "apps.cozystack.io"
 	bj := &backupsv1alpha1.BackupJob{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-acme", Name: "bj"},
@@ -311,30 +271,23 @@ func TestReconcile_BackupClassNotFound_IsTransient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected nil error (transient handled in-band), got %v", err)
 	}
-	if res.RequeueAfter == 0 {
-		t.Fatalf("expected requeue, got %+v", res)
+	if res.RequeueAfter != CredentialsProjectionRequeue {
+		t.Fatalf("expected requeue after %s, got %+v", CredentialsProjectionRequeue, res)
 	}
 	got := &backupsv1alpha1.BackupJob{}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant-acme", Name: "bj"}, got); err != nil {
 		t.Fatalf("get BackupJob: %v", err)
 	}
-	if got.Status.Phase == backupsv1alpha1.BackupJobPhaseFailed {
-		t.Fatalf("BackupClassNotFound must NOT be terminal; got Phase=%q", got.Status.Phase)
-	}
-	cond := meta.FindStatusCondition(got.Status.Conditions, "Ready")
-	if cond == nil || cond.Reason != "BackupClassNotFound" {
-		t.Errorf("expected Ready=False/BackupClassNotFound, got %+v", cond)
+	if !apiequality.Semantic.DeepEqual(got.Status, backupsv1alpha1.BackupJobStatus{}) {
+		t.Fatalf("expected no status write, got %+v", got.Status)
 	}
 }
 
-// TestReconcile_UnsupportedKindInPlatformAPIGroup_IsTerminal covers
-// round-9 blocker #6: a BackupClass that resolves to
-// strategy.backups.cozystack.io/<unknown Kind> used to project
-// cozy-backups-creds and then silently no-op in the dispatch switch,
-// leaving the BackupJob phaseless and the tenant namespace polluted
-// with a leaked Secret. The fix rejects unsupported Kinds BEFORE
-// projection and marks the BackupJob terminally Failed.
-func TestReconcile_UnsupportedKindInPlatformAPIGroup_IsTerminal(t *testing.T) {
+// TestReconcile_UnknownKindInPlatformAPIGroup_IsLeftUntouched: a BackupClass
+// that resolves to strategy.backups.cozystack.io/<unknown Kind> names a
+// driver this binary does not have - another one may. The job is neither
+// failed nor given cozy-backups-creds in its namespace.
+func TestReconcile_UnknownKindInPlatformAPIGroup_IsLeftUntouched(t *testing.T) {
 	appsGroup := "apps.cozystack.io"
 	platformGroup := strategyv1alpha1.GroupVersion.Group
 	bc := &backupsv1alpha1.BackupClass{
@@ -361,23 +314,23 @@ func TestReconcile_UnsupportedKindInPlatformAPIGroup_IsTerminal(t *testing.T) {
 	}
 	c := newBackupJobTestClient(t, bj, bc)
 	r := &BackupJobReconciler{Client: c}
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "tenant-acme", Name: "bj"}}); err != nil {
+	res, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "tenant-acme", Name: "bj"}})
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if res != (reconcile.Result{}) {
+		t.Fatalf("expected an empty result, got %+v", res)
 	}
 	got := &backupsv1alpha1.BackupJob{}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant-acme", Name: "bj"}, got); err != nil {
 		t.Fatalf("get BackupJob: %v", err)
 	}
-	if got.Status.Phase != backupsv1alpha1.BackupJobPhaseFailed {
-		t.Fatalf("expected Phase=Failed for unsupported Kind in platform APIGroup, got %q", got.Status.Phase)
+	if !apiequality.Semantic.DeepEqual(got.Status, backupsv1alpha1.BackupJobStatus{}) {
+		t.Fatalf("expected no status write, got %+v", got.Status)
 	}
-	if !strings.Contains(got.Status.Message, "not supported") {
-		t.Errorf("expected unsupported-Kind message, got %q", got.Status.Message)
-	}
-	// Critical: projection must NOT have leaked a Secret into the tenant ns.
 	leaked := &corev1.Secret{}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant-acme", Name: "cozy-backups-creds"}, leaked); err == nil {
-		t.Fatalf("unsupported-Kind BackupJob leaked cozy-backups-creds into tenant namespace")
+		t.Fatalf("unknown-Kind BackupJob leaked cozy-backups-creds into tenant namespace")
 	}
 }
 

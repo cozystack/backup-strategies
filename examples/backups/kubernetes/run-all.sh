@@ -4,9 +4,9 @@
 # marker kept in etcd and one kept on a PersistentVolume both come back, first
 # after rolling a live cluster back, then after rebuilding a deleted one.
 #
-# Needs the platform default backups (backupstrategy-controller with a Velero
-# BSL and the system bucket), so cozy-default routes Kubernetes to
-# cozy-default-kubernetes.
+# Needs the platform default backups (backup-strategy-kubernetes, the Velero
+# BSL of backup-strategy-velero and the system bucket), so cozy-default routes
+# Kubernetes to cozy-default-kubernetes.
 #
 # Env knobs: see 00-helpers.sh. SKIP_RESTORE=1 stops after the backup.
 set -euo pipefail

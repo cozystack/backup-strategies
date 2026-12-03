@@ -1,6 +1,6 @@
 # Redis backup strategy for this demo. It mirrors the shipped cozy-default-redis
 # strategy
-# (packages/system/backupstrategy-controller/templates/strategy-redis-default.yaml)
+# (packages/system/backup-strategy-redis/templates/strategy-redis-default.yaml)
 # but points at this demo's own Bucket instead of the platform cozy-backups
 # system bucket, so the round-trip is self-contained and tears down with the
 # demo. The in-Pod script is kept identical to the shipped one; only the S3
@@ -51,7 +51,7 @@ spec:
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: '{{ .Release.Prefix | default "redis-" }}{{ .Release.Name }}-auth'
+                  name: '{{ .Release.Prefix | default "redis-" }}{{ .Release.Name }}.default.account'
                   key: password
                   optional: true
             # S3 coordinates come from this demo's Bucket: the access keys are

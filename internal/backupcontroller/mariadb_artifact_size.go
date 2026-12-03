@@ -12,7 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cozystack/cozystack/internal/backupcontroller/mariadbtypes"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/mariadbtypes"
 )
 
 // Slack around the [created, completed] window of the operator Backup when

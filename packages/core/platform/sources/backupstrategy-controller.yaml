@@ -1,0 +1,30 @@
+---
+apiVersion: cozystack.io/v1alpha1
+kind: PackageSource
+metadata:
+  name: cozystack.backupstrategy-controller
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: cozystack-backup-strategies
+    namespace: cozy-system
+    path: /
+  variants:
+  - name: default
+    dependsOn:
+    - cozystack.networking
+    - cozystack.cozystack-basics
+    - cozystack.backup-controller
+    - cozystack.bucket-application
+    - cozystack.objectstorage-controller
+    libraries:
+    - name: backup-strategy-lib
+      path: library/backup-strategy-lib
+    components:
+    - name: backupstrategy-controller
+      path: system/backupstrategy-controller
+      libraries: ["backup-strategy-lib"]
+      install:
+        privileged: true
+        namespace: cozy-backup-controller
+        releaseName: backupstrategy-controller

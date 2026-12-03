@@ -4,7 +4,7 @@
 # created nothing). --ignore-not-found returns success for an absent resource but
 # does NOT mask a stuck delete: the delete still blocks and, under set -e, a
 # teardown that never settles fails this script instead of leaking state into the
-# next run (docs/agents/e2e-testing.md convention 4).
+# next run (cozystack's docs/agents/e2e-testing.md convention 4).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

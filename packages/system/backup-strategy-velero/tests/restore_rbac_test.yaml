@@ -1,0 +1,32 @@
+suite: RBAC of the Velero restore preparation
+
+# prepareForRestore reads every DataVolume back after deleting it and holds
+# the Velero Restore until it is gone. The read goes through the dynamic
+# client, which the Go unit tests run with no authorization, so a missing verb
+# only shows up on a cluster, where it fails every in-place VM restore.
+
+templates:
+  - templates/controller.yaml
+
+release:
+  name: backup-strategy-velero
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "ClusterRole can read and delete DataVolumes"
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["cdi.kubevirt.io"]
+            resources: ["datavolumes"]
+            verbs: ["get", "delete"]
+      # The VM driver addresses each DataVolume by name. Listing them by label
+      # is how the Kubernetes driver finds a tenant cluster's disks, and that
+      # verb is in its chart.
+      - notContains:
+          path: rules[?(@.resources[0]=="datavolumes")].verbs
+          content: list

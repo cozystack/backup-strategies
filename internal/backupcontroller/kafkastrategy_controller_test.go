@@ -22,9 +22,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/kafkatypes"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
-	"github.com/cozystack/cozystack/internal/backupcontroller/kafkatypes"
 )
 
 func TestValidateKafkaApplicationRef(t *testing.T) {
@@ -478,8 +478,8 @@ func TestCreateKafkaBackupArtifact_RejectsDifferentApp(t *testing.T) {
 
 // TestCleanupOnDelete_Kafka_RoutesToKafkaCleanup pins the Backup-delete dispatch
 // case: a Kafka Backup must route to cleanupKafkaBackup (which spawns the delete
-// Job and requeues), not fall through to the Velero default that would release
-// the object un-deleted. Dropping the `case KafkaStrategyKind` turns this red.
+// Job and requeues), not be released un-deleted. Dropping the Kafka driver's
+// cleanupBackup hook turns this red.
 func TestCleanupOnDelete_Kafka_RoutesToKafkaCleanup(t *testing.T) {
 	testScheme := runtime.NewScheme()
 	_ = scheme.AddToScheme(testScheme)
@@ -498,7 +498,7 @@ func TestCleanupOnDelete_Kafka_RoutesToKafkaCleanup(t *testing.T) {
 		t.Fatalf("cleanupOnDelete: %v", err)
 	}
 	if res.RequeueAfter == 0 {
-		t.Fatal("expected a requeue while the Kafka delete Job runs; a fall-through to the Velero default would release the object un-deleted")
+		t.Fatal("expected a requeue while the Kafka delete Job runs; without it the object is released un-deleted")
 	}
 	jobs := &batchv1.JobList{}
 	if err := c.List(context.Background(), jobs, client.InNamespace("tenant-test")); err != nil {
@@ -715,7 +715,7 @@ func kafkaBackup(name, namespace string) *backupsv1alpha1.Backup {
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: backupsv1alpha1.BackupSpec{
 			ApplicationRef: kafkaAppRef("src"),
-			StrategyRef:    corev1.TypedLocalObjectReference{Kind: strategyv1alpha1.KafkaStrategyKind, Name: "cozy-default-kafka"},
+			StrategyRef:    corev1.TypedLocalObjectReference{APIGroup: new(strategyv1alpha1.GroupVersion.Group), Kind: strategyv1alpha1.KafkaStrategyKind, Name: "cozy-default-kafka"},
 			DriverMetadata: map[string]string{
 				kafkaScopeKey:               kafkaScopeValue,
 				kafkaStrategyClientImageKey: "quay.io/strimzi/kafka:test@sha256:deadbeef",

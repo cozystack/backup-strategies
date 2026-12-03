@@ -20,6 +20,8 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"slices"
+	"strings"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -39,22 +41,9 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
-	"github.com/cozystack/cozystack/internal/backupcontroller"
-	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
-	"github.com/cozystack/cozystack/internal/backupcontroller/etcdapp"
-	"github.com/cozystack/cozystack/internal/backupcontroller/etcdtypes"
-	"github.com/cozystack/cozystack/internal/backupcontroller/foundationdbapp"
-	"github.com/cozystack/cozystack/internal/backupcontroller/foundationdbtypes"
-	"github.com/cozystack/cozystack/internal/backupcontroller/kafkatypes"
-	"github.com/cozystack/cozystack/internal/backupcontroller/mariadbapp"
-	"github.com/cozystack/cozystack/internal/backupcontroller/mariadbtypes"
-	"github.com/cozystack/cozystack/internal/backupcontroller/mongodbapp"
-	"github.com/cozystack/cozystack/internal/backupcontroller/postgresapp"
-	"github.com/cozystack/cozystack/internal/backupcontroller/psmdbtypes"
-	"github.com/cozystack/cozystack/internal/backupcontroller/rabbitmqtypes"
-	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -68,19 +57,6 @@ func init() {
 
 	utilruntime.Must(backupsv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(strategyv1alpha1.AddToScheme(scheme))
-	utilruntime.Must(velerov1.AddToScheme(scheme))
-	utilruntime.Must(cnpgtypes.AddToScheme(scheme))
-	utilruntime.Must(postgresapp.AddToScheme(scheme))
-	utilruntime.Must(mariadbtypes.AddToScheme(scheme))
-	utilruntime.Must(mariadbapp.AddToScheme(scheme))
-	utilruntime.Must(psmdbtypes.AddToScheme(scheme))
-	utilruntime.Must(mongodbapp.AddToScheme(scheme))
-	utilruntime.Must(foundationdbtypes.AddToScheme(scheme))
-	utilruntime.Must(foundationdbapp.AddToScheme(scheme))
-	utilruntime.Must(etcdtypes.AddToScheme(scheme))
-	utilruntime.Must(etcdapp.AddToScheme(scheme))
-	utilruntime.Must(rabbitmqtypes.AddToScheme(scheme))
-	utilruntime.Must(kafkatypes.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -91,6 +67,13 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
+	var strategies string
+	var baseController bool
+	flag.StringVar(&strategies, "strategies", "",
+		"Comma-separated strategy kinds this process runs a driver for, e.g. CNPG. Empty runs every driver.")
+	flag.BoolVar(&baseController, "base-controller", false,
+		"Run the duties that belong to one controller per cluster: remove the finalizers the former single controller "+
+			"left on Backups and RestoreJobs that belong to no driver, and delete transitional BackupClass fragments.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -108,6 +91,26 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	// kinds stays nil when every driver runs, which is how the reconcilers
+	// tell the single-controller mode from a process that runs a subset.
+	var kinds []string
+	leaderElectionID := strategyv1alpha1.GroupVersion.Group
+	if strategies != "" {
+		var err error
+		if kinds, err = backupcontroller.ParseStrategyKinds(strategies); err != nil {
+			setupLog.Error(err, "invalid --strategies")
+			os.Exit(1)
+		}
+		// One lease per selection: each strategy chart elects its own leader.
+		leaderElectionID = strings.ToLower(strings.Join(kinds, "-")) + "." + leaderElectionID
+	}
+	runs := func(kind string) bool { return kinds == nil || slices.Contains(kinds, kind) }
+	if kinds == nil {
+		utilruntime.Must(backupcontroller.AddDriverTypesToScheme(scheme, backupcontroller.StrategyKinds()))
+	} else {
+		utilruntime.Must(backupcontroller.AddDriverTypesToScheme(scheme, kinds))
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -161,7 +164,7 @@ func main() {
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "strategy.backups.cozystack.io",
+		LeaderElectionID:       leaderElectionID,
 		Cache: cache.Options{
 			ByObject: map[client.Object]cache.ByObject{
 				&backupsv1alpha1.BackupClass{}: {},
@@ -212,9 +215,11 @@ func main() {
 		}
 	}
 
-	if err := mgr.Add(&backupcontroller.LegacyPasswordScrubber{Client: mgr.GetClient()}); err != nil {
-		setupLog.Error(err, "unable to add LegacyPasswordScrubber runnable")
-		os.Exit(1)
+	if runs(strategyv1alpha1.CNPGStrategyKind) {
+		if err := mgr.Add(&backupcontroller.LegacyPasswordScrubber{Client: mgr.GetClient()}); err != nil {
+			setupLog.Error(err, "unable to add LegacyPasswordScrubber runnable")
+			os.Exit(1)
+		}
 	}
 
 	// The default Strategy CRs and the Velero BSL are Helm-templated behind
@@ -228,6 +233,7 @@ func main() {
 			Client:          mgr.GetClient(),
 			Config:          credentialsConfig,
 			BackupClassName: os.Getenv("BACKUP_DEFAULT_OBJECTS_BACKUPCLASS"),
+			Strategies:      defaultStrategies(os.Getenv("BACKUP_DEFAULT_OBJECTS_STRATEGIES")),
 			HelmRelease: types.NamespacedName{
 				Namespace: os.Getenv("BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAMESPACE"),
 				Name:      hrName,
@@ -251,7 +257,15 @@ func main() {
 		}
 	}
 
+	if baseController {
+		if err := mgr.Add(&backupcontroller.TransitionalFragmentReaper{Client: mgr.GetClient()}); err != nil {
+			setupLog.Error(err, "unable to add TransitionalFragmentReaper runnable")
+			os.Exit(1)
+		}
+	}
+
 	if err = (&backupcontroller.BackupJobReconciler{
+		Kinds:             kinds,
 		Client:            mgr.GetClient(),
 		Scheme:            mgr.GetScheme(),
 		Recorder:          mgr.GetEventRecorderFor("backup-controller"),
@@ -262,20 +276,24 @@ func main() {
 	}
 
 	if err = (&backupcontroller.RestoreJobReconciler{
-		Client:            mgr.GetClient(),
-		Scheme:            mgr.GetScheme(),
-		Recorder:          mgr.GetEventRecorderFor("restore-controller"),
-		CredentialsConfig: credentialsConfig,
+		Kinds:               kinds,
+		ReleaseUnattributed: baseController,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		Recorder:            mgr.GetEventRecorderFor("restore-controller"),
+		CredentialsConfig:   credentialsConfig,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "RestoreJob")
 		os.Exit(1)
 	}
 
 	if err = (&backupcontroller.BackupReconciler{
-		Client:            mgr.GetClient(),
-		Scheme:            mgr.GetScheme(),
-		Recorder:          mgr.GetEventRecorderFor("backup-controller"),
-		CredentialsConfig: credentialsConfig,
+		Kinds:               kinds,
+		ReleaseUnattributed: baseController,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		Recorder:            mgr.GetEventRecorderFor("backup-controller"),
+		CredentialsConfig:   credentialsConfig,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Backup")
 		os.Exit(1)
@@ -297,4 +315,22 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// defaultStrategies parses a comma-separated list of <Kind>/<name> default
+// Strategy objects.
+func defaultStrategies(csv string) []corev1.TypedLocalObjectReference {
+	var refs []corev1.TypedLocalObjectReference
+	for _, item := range strings.Split(csv, ",") {
+		kind, name, ok := strings.Cut(strings.TrimSpace(item), "/")
+		if !ok || kind == "" || name == "" {
+			continue
+		}
+		refs = append(refs, corev1.TypedLocalObjectReference{
+			APIGroup: new(strategyv1alpha1.GroupVersion.Group),
+			Kind:     kind,
+			Name:     name,
+		})
+	}
+	return refs
 }

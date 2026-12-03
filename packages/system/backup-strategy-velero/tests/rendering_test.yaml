@@ -1,0 +1,228 @@
+suite: rendering gates — bucketName helper, CRD gate, BackupClass fragment always-on
+
+# The default Velero Strategies are lookup-driven conditional rendering: the
+# backupstrategy-controller.bucketName helper and the CRD gate decide
+# whether they materialise, while the BackupClass fragment renders always.
+# helm-unittest renders with no live cluster, so `lookup` returns nil —
+# exactly the bootstrap window these cases pin.
+
+templates:
+  - templates/backupclass.yaml
+  - templates/strategy-velero-vminstance-default.yaml
+  - templates/strategy-velero-vmdisk-default.yaml
+  - templates/velero-bsl.yaml
+
+release:
+  name: t
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "bootstrap window (no resolvable bucket name): only the BackupClass fragment renders"
+    # defaults: provisionBucket=true, bucketNameOverride="" -> lookup nil -> $bucketName=""
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: templates/backupclass.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-velero-vminstance-default.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-velero-vmdisk-default.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/velero-bsl.yaml
+
+  - it: "the cozy-default fragment is the Day-1 tenant interface for VMInstance and VMDisk: renders unconditionally, labelled into cozy-default"
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: templates/backupclass.yaml
+      - equal:
+          path: metadata.name
+          value: cozy-default-velero
+        template: templates/backupclass.yaml
+      # The label is what makes this object part of cozy-default; without it
+      # the binding sits in a class no tenant names.
+      - equal:
+          path: metadata.labels["backups.cozystack.io/class"]
+          value: cozy-default
+        template: templates/backupclass.yaml
+      - lengthEqual:
+          path: spec.strategies
+          count: 2
+        template: templates/backupclass.yaml
+      - contains:
+          path: spec.strategies
+          content:
+            application:
+              apiGroup: apps.cozystack.io
+              kind: VMInstance
+            strategyRef:
+              apiGroup: strategy.backups.cozystack.io
+              kind: Velero
+              name: cozy-default-velero-vminstance
+        template: templates/backupclass.yaml
+      - contains:
+          path: spec.strategies
+          content:
+            application:
+              apiGroup: apps.cozystack.io
+              kind: VMDisk
+            strategyRef:
+              apiGroup: strategy.backups.cozystack.io
+              kind: Velero
+              name: cozy-default-velero-vmdisk
+        template: templates/backupclass.yaml
+
+  - it: "the default Strategies render and the Velero BSL render once a bucket name resolves"
+    # bucketNameOverride marks an offline render, and this count is what pins
+    # that the CRD gate honours it: without that short-circuit no `helm
+    # template` or CI diff could ever produce this Strategy, since neither has
+    # an apiserver to ask about the CRD.
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: templates/strategy-velero-vminstance-default.yaml
+      - hasDocuments:
+          count: 1
+        template: templates/strategy-velero-vmdisk-default.yaml
+      - hasDocuments:
+          count: 1
+        template: templates/velero-bsl.yaml
+      - equal:
+          path: spec.objectStorage.bucket
+          value: test-bucket
+        template: templates/velero-bsl.yaml
+      - equal:
+          # s3ForcePathStyle is rendered as a quoted string, not a bool
+          path: spec.config.s3ForcePathStyle
+          value: "true"
+        template: templates/velero-bsl.yaml
+
+  - it: "the Strategies gate on the CRD as well as on the bucket, so a render whose CRD is not served yet cannot wedge the release"
+    # provisionBucket=false is what makes this case load-bearing: it resolves
+    # $bucketName WITHOUT the offline bucketNameOverride, which is the shape of a
+    # cluster that has been running for releases, and of the first render of an
+    # external-S3 install — bucket gate open, and only the CRD gate still able
+    # to hold the CR back. helm-unittest renders with no apiserver, so the CRD
+    # lookup answers "absent", which is the same answer a real cluster gives on
+    # the install that first ships this CRD. Rendering the CR there fails
+    # Build() for the WHOLE release ("no matches for kind Velero") and applies
+    # zero objects, including the CRD that would have fixed it, so a count of 1
+    # here is that wedge, green.
+    set:
+      backupStorage.provisionBucket: false
+      backupStorage.bucketName: ext-bucket
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-velero-vminstance-default.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-velero-vmdisk-default.yaml
+      # The ungated BackupClass fragment keeps rendering, which is what makes the
+      # counts above an assertion about the CRD gate rather than about a chart-wide
+      # render failure.
+      - hasDocuments:
+          count: 1
+        template: templates/backupclass.yaml
+
+  - it: "the CRD-gated Strategies render once the apiserver reports the CRD Established"
+    # The counterpart of the case above, and it resolves the CRD gate through a
+    # real lookup: bucketNameOverride short-circuits it, so the offline cases
+    # would stay green with a misspelt CRD name that never resolves on a live
+    # cluster, leaving the CR absent and DefaultObjectsGate forcing upgrades
+    # for good.
+    set:
+      backupStorage.provisionBucket: false
+      backupStorage.bucketName: ext-bucket
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {group: apiextensions.k8s.io, version: v1, resource: customresourcedefinitions}
+          namespaced: false
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: veleroes.strategy.backups.cozystack.io}, status: {conditions: [{type: Established, status: "True"}]}}
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: templates/strategy-velero-vminstance-default.yaml
+      - hasDocuments:
+          count: 1
+        template: templates/strategy-velero-vmdisk-default.yaml
+
+  - it: "with the CRD Established, the bucket gate alone still holds the Strategies back until the BucketClaim resolves"
+    # The CRD gate is closed in every render that has no apiserver, so the
+    # bootstrap-window case above would stay green with the bucket gate deleted.
+    # Only a render that serves the CRD and leaves the BucketClaim unresolved
+    # pins that gate, and its absence ships a Strategy CR with an empty bucket.
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {group: apiextensions.k8s.io, version: v1, resource: customresourcedefinitions}
+          namespaced: false
+        "objectstorage.k8s.io/v1alpha1/BucketClaim":
+          gvr: {group: objectstorage.k8s.io, version: v1alpha1, resource: bucketclaims}
+          namespaced: true
+        "v1/Secret":
+          gvr: {group: "", version: v1, resource: secrets}
+          namespaced: true
+      objects:
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: veleroes.strategy.backups.cozystack.io}, status: {conditions: [{type: Established, status: "True"}]}}
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-velero-vminstance-default.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-velero-vmdisk-default.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/velero-bsl.yaml
+
+  - it: "with the CRD Established and the BucketClaim resolved, the Strategies render against the COSI bucket name"
+    # The positive half of the case above, through the same live lookups and no
+    # offline override: the state every forced upgrade after bootstrap renders.
+    kubernetesProvider:
+      scheme:
+        "apiextensions.k8s.io/v1/CustomResourceDefinition":
+          gvr: {group: apiextensions.k8s.io, version: v1, resource: customresourcedefinitions}
+          namespaced: false
+        "objectstorage.k8s.io/v1alpha1/BucketClaim":
+          gvr: {group: objectstorage.k8s.io, version: v1alpha1, resource: bucketclaims}
+          namespaced: true
+        "v1/Secret":
+          gvr: {group: "", version: v1, resource: secrets}
+          namespaced: true
+      objects:
+        - {apiVersion: objectstorage.k8s.io/v1alpha1, kind: BucketClaim, metadata: {name: bucket-cozy-backups, namespace: tenant-root}, status: {bucketName: cozy-backups-0123}}
+        - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, metadata: {name: veleroes.strategy.backups.cozystack.io}, status: {conditions: [{type: Established, status: "True"}]}}
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: templates/strategy-velero-vminstance-default.yaml
+      - hasDocuments:
+          count: 1
+        template: templates/strategy-velero-vmdisk-default.yaml
+      - equal:
+          path: spec.objectStorage.bucket
+          value: cozy-backups-0123
+        template: templates/velero-bsl.yaml
+
+  - it: "velero.bslEnabled=false: Velero strategies and BSL drop out"
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+      velero.bslEnabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/velero-bsl.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-velero-vminstance-default.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/strategy-velero-vmdisk-default.yaml

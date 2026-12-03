@@ -19,7 +19,7 @@
 # level by the controller tests.
 #
 # Override NAMESPACE / endpoint via the environment; see 00-helpers.sh.
-# hack/e2e-chainsaw/mongodb/ drives this file as mongodb-2-backup-roundtrip.
+# hack/e2e-chainsaw/backup-mongodb/ drives this file as mongodb-2-backup-roundtrip.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -45,7 +45,7 @@ subst() {
 print_header "Step 00: Provision Bucket '${BUCKET_NAME}' in ${NAMESPACE}"
 kubectl -n "$NAMESPACE" apply -f "$SCRIPT_DIR/00-bucket.yaml"
 # 660s, above this generated release's 600s install timeout; see "Sizing an
-# HR-Ready budget" in docs/agents/e2e-testing.md.
+# HR-Ready budget" in cozystack's docs/agents/e2e-testing.md.
 wait_hr_ready "bucket-${BUCKET_NAME}" 660
 wait_for_field bucketclaims.objectstorage.k8s.io "bucket-${BUCKET_NAME}" \
     '{.status.bucketReady}' true "$NAMESPACE" 300
@@ -78,7 +78,7 @@ log_success "Bucket '${BUCKET}' at endpoint '${S3_ENDPOINT}'."
 print_header "Step 05: Deploy source MongoDB '${MONGODB_SRC_NAME}' with backups enabled"
 subst 05-mongodb-src.yaml | kubectl -n "$NAMESPACE" apply -f -
 # 660s, above this generated release's 600s install timeout; see "Sizing an
-# HR-Ready budget" in docs/agents/e2e-testing.md.
+# HR-Ready budget" in cozystack's docs/agents/e2e-testing.md.
 wait_hr_ready "$MONGODB_SRC_CR" 660
 wait_psmdb_ready "$MONGODB_SRC_CR" 600
 
@@ -98,7 +98,7 @@ BACKUP_NAME=$(kubectl -n "$NAMESPACE" get backupjobs.backups.cozystack.io "$BACK
 log_success "Backup artefact: ${BACKUP_NAME}"
 
 if [[ "${SKIP_RESTORE:-0}" == "1" ]]; then
-    # hack/e2e-chainsaw/mongodb/ asserts this line to prove the skip really
+    # hack/e2e-chainsaw/backup-mongodb/ asserts this line to prove the skip really
     # happened, so rewording it reds that suite with a bare match failure.
     log_warning "SKIP_RESTORE=1: stopping after a successful backup."
     exit 0

@@ -1,0 +1,123 @@
+suite: forcePathStyle — one normalised boolean for the controller and the MongoDB Strategy
+
+#           backupStorage.forcePathStyle reaches consumers that read it differently:
+#           the controller parses it with strconv.ParseBool, and the MongoDB Strategy writes it into a boolean field Helm decodes as YAML 1.1.
+#
+# The chart accepts the spellings of both strconv.ParseBool and YAML 1.1,
+# hands each consumer "true" or "false", and refuses anything else, so a
+# spelling cannot mean path style to one driver and not to another.
+#
+#           Every accepted spelling is walked through the controller in
+#           tests/force_path_style_test.yaml of the backupstrategy-controller chart.
+
+templates:
+  - templates/controller.yaml
+  - templates/strategy-mongodb-default.yaml
+
+release:
+  name: t
+  namespace: cozy-backup-controller
+
+set:
+  backupStorage.bucketNameOverride: test-bucket
+
+tests:
+  - it: "forcePathStyle 'T' reaches the controller and the MongoDB Strategy as true"
+    set:
+      backupStorage.forcePathStyle: "T"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_FORCE_PATH_STYLE
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - equal:
+          path: spec.template.s3.forcePathStyle
+          value: true
+        template: templates/strategy-mongodb-default.yaml
+
+  - it: "forcePathStyle 'yes' reaches the controller and the MongoDB Strategy as true"
+    set:
+      backupStorage.forcePathStyle: "yes"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_FORCE_PATH_STYLE
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - equal:
+          path: spec.template.s3.forcePathStyle
+          value: true
+        template: templates/strategy-mongodb-default.yaml
+
+  - it: "forcePathStyle 'False' reaches the controller and the MongoDB Strategy as false"
+    set:
+      backupStorage.forcePathStyle: "False"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_FORCE_PATH_STYLE
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - equal:
+          path: spec.template.s3.forcePathStyle
+          value: false
+        template: templates/strategy-mongodb-default.yaml
+
+  - it: "forcePathStyle 'off' reaches the controller and the MongoDB Strategy as false"
+    set:
+      backupStorage.forcePathStyle: "off"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_FORCE_PATH_STYLE
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - equal:
+          path: spec.template.s3.forcePathStyle
+          value: false
+        template: templates/strategy-mongodb-default.yaml
+
+  - it: "forcePathStyle as a YAML boolean false reaches the boolean field as false"
+    set:
+      backupStorage.forcePathStyle: false
+    asserts:
+      - equal:
+          path: spec.template.s3.forcePathStyle
+          value: false
+        template: templates/strategy-mongodb-default.yaml
+
+  # Unset leaves each driver its own default, as before.
+  - it: "forcePathStyle null stays unset for the controller and the MongoDB Strategy"
+    set:
+      backupStorage.forcePathStyle: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_FORCE_PATH_STYLE
+            value: ""
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - equal:
+          path: spec.template.s3.forcePathStyle
+          value: null
+        template: templates/strategy-mongodb-default.yaml

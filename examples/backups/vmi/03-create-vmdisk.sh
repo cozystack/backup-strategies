@@ -8,7 +8,7 @@ source "$SCRIPT_DIR/00-helpers.sh"
 print_header "Step 3: Create VMDisk"
 
 # Image + size are overridable so the same flow can run a heavy ubuntu demo or a
-# tiny cirros disk for a lightweight e2e (see hack/e2e-chainsaw/vminstance).
+# tiny cirros disk for a lightweight e2e (see hack/e2e-chainsaw/backup-vminstance).
 VMI_IMAGE_URL="${VMI_IMAGE_URL:-https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img}"
 VMI_DISK_STORAGE="${VMI_DISK_STORAGE:-20Gi}"
 

@@ -4,7 +4,7 @@
 #   etcd_backup_cleanup — teardown of the S3 backup round-trip's resources
 # Both are used to pre-clean a scenario and as its guaranteed `finally`
 # teardown (clean-after-each), so the singleton-named etcd release never leaks
-# across scenarios — see hack/e2e-chainsaw/etcd/chainsaw-test.yaml.
+# across scenarios — see hack/e2e-chainsaw/backup-etcd/chainsaw-test.yaml.
 #
 # The etcd chart pins the Helm release name to 'etcd'
 # (packages/extra/etcd/templates/check-release-name.yaml) and provisions a

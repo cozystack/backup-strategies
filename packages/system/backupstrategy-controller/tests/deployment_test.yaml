@@ -1,4 +1,4 @@
-suite: controller Deployment — metrics wiring and projector source namespace
+suite: controller Deployment — drivers, metrics wiring and projector source namespace
 
 # Guards the metrics.enable -> metrics.enabled fix (the misspelled key was
 # always nil, so the metrics arg and port were silently never rendered) and
@@ -6,7 +6,7 @@ suite: controller Deployment — metrics wiring and projector source namespace
 # what the credential-projection comments describe.
 
 templates:
-  - templates/deployment.yaml
+  - templates/controller.yaml
 
 release:
   name: t
@@ -14,6 +14,9 @@ release:
 
 tests:
   - it: "metrics.enabled=true (default): --metrics-bind-address arg and metrics port are rendered"
+    documentSelector:
+      path: kind
+      value: Deployment
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
@@ -25,6 +28,9 @@ tests:
           any: true
 
   - it: "metrics.enabled=false: metrics arg and port are absent (regression guard for the metrics.enable typo)"
+    documentSelector:
+      path: kind
+      value: Deployment
     set:
       backupStrategyController.metrics.enabled: false
     asserts:
@@ -36,7 +42,7 @@ tests:
       # that case; the negatives cannot.
       - equal:
           path: spec.template.spec.containers[0].name
-          value: backupstrategy-controller
+          value: controller
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --metrics-bind-address=:8443
@@ -47,6 +53,9 @@ tests:
           any: true
 
   - it: "projector reads its source Secret from backupStorage.namespace (tenant-root by default)"
+    documentSelector:
+      path: kind
+      value: Deployment
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -56,10 +65,45 @@ tests:
           any: true
 
   # A value no consumer took as a boolean is refused once, at render time; see
-  # tests/force_path_style_test.yaml for what each consumer receives.
+  # tests/force_path_style_test.yaml for what the controller receives.
   - it: "forcePathStyle that is no boolean spelling fails the render and names the value"
     set:
       backupStorage.forcePathStyle: "maybe"
     asserts:
       - failedTemplate:
           errorPattern: 'backupStorage\.forcePathStyle must be a boolean or unset, got "maybe"'
+
+  - it: "runs the generic Job driver and, alone among the charts, the one-per-cluster duties"
+    # An empty --strategies runs every driver, under a ClusterRole that covers
+    # one. --base-controller removes what the former single controller left
+    # behind; the strategy charts must not pass it and this chart must, or
+    # those leftovers keep their finalizers.
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: controller
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --strategies=Job
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --base-controller
+
+  - it: "no system namespaces are projected to unless backupStorage.systemNamespaces names them"
+    # The Velero namespace is listed by the Velero strategy chart, whose
+    # controller projects the credentials there.
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: controller
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_STORAGE_SYSTEM_NAMESPACES

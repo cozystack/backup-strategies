@@ -1,0 +1,68 @@
+strategy:
+  kind: Redis
+  resource: redis
+  name: backup-strategy-redis
+  # The chart's bindings are a fragment of this BackupClass.
+  class: cozy-default
+  backupClass: cozy-default-redis
+  bindings:
+  - application: Redis
+    strategy: cozy-default-redis
+  - application: Valkey
+    strategy: cozy-default-redis
+backupStrategyController:
+  image: "ghcr.io/cozystack/backup-strategies/backupstrategy-controller:latest"
+  # redisBackupClientImage is rendered into the Redis strategy Pod. The
+  # spotahome operator ships no backup CRD, so the strategy runs a one-shot Job
+  # that dumps an RDB snapshot to S3 and, on restore, loads it into a throwaway
+  # redis to emit a faithful replay stream. It ships its own image (redis 8 +
+  # curl) built from images/redis-backup/; `make image` re-digests this value.
+  redisBackupClientImage: "ghcr.io/cozystack/backup-strategies/redis-backup:latest"
+  # redisBackupActiveDeadlineSeconds bounds one backup/restore Job so a run that
+  # wedges (e.g. a --rdb dump blocking on a stalled master) becomes a Failed Job
+  # the driver reports, rather than a Running BackupJob a cron Plan stacks behind.
+  # The driver promotes this to the Job's activeDeadlineSeconds, so it bounds the
+  # whole run across retries, not each Pod attempt separately.
+  redisBackupActiveDeadlineSeconds: 3600
+  # redisBackupResources sizes the Redis strategy Pod. Restore is the demanding
+  # side: the throwaway loader holds the whole dataset in memory and writes the
+  # RDB plus its AOF rewrite to ephemeral storage, so a large Redis needs memory
+  # and ephemeral-storage well above the backup's. Raise these for tenants with
+  # large instances; the defaults suit small-to-medium ones.
+  redisBackupResources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+      ephemeral-storage: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+      ephemeral-storage: 4Gi
+  replicas: 2
+  debug: false
+  metrics:
+    enabled: true
+    bindAddress: ":8443"
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+# backupStorage locates the platform bucket the default Strategy object of this
+# chart writes to. The bucket and its credentials Secret are created by the
+# backupstrategy-controller chart, whose values.yaml documents every key; the
+# two charts must be given the same values.
+backupStorage:
+  provisionBucket: true
+  namespace: tenant-root
+  bucketName: cozy-backups
+  bucketNameOverride: ""
+  endpoint: http://seaweedfs-s3.tenant-root.svc.cozy.local:8333
+  region: us-east-1
+  forcePathStyle: true
+  systemSecretName: bucket-cozy-backups-system-credentials
+  endpointCASecretName: ""
+  insecureSkipTLSVerify: false
+  reconcileDefaultObjects: true

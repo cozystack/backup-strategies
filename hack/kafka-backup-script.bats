@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Behavioural unit test for the Kafka topic-metadata strategy driver script
-# (packages/system/backupstrategy-controller/files/kafka-backup.sh), the shell
+# (packages/system/backup-strategy-kafka/files/kafka-backup.sh), the shell
 # embedded verbatim into strategy-kafka-default.yaml.
 #
 # The chart's helm-unittest suite can only assert the rendered Strategy CR's
@@ -25,7 +25,7 @@
 
 load test_helper
 
-SCRIPT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)/packages/system/backupstrategy-controller/files/kafka-backup.sh"
+SCRIPT="$(cd "$(dirname "${BATS_TEST_FILENAME:-$0}")/.." && pwd)/packages/system/backup-strategy-kafka/files/kafka-backup.sh"
 
 # init_stubs builds a fresh workspace with stub kafka CLIs (the script's $BIN)
 # and a stub curl (first on PATH), and exports the common env. It sets STATE,

@@ -1,0 +1,46 @@
+strategy:
+  kind: Altinity
+  resource: altinities
+  name: backup-strategy-altinity
+  # The chart's bindings are a fragment of this BackupClass.
+  class: cozy-default
+  backupClass: cozy-default-altinity
+  bindings:
+  - application: ClickHouse
+    strategy: cozy-default-altinity
+backupStrategyController:
+  image: "ghcr.io/cozystack/backup-strategies/backupstrategy-controller:latest"
+  # chBackupClientImage is rendered into the Altinity strategy Pod, which drives
+  # clickhouse-backup's HTTP API with curl + jq. Built from
+  # images/backup-http-client/ (alpine + curl + jq + ca-certificates); the
+  # RabbitMQ strategy chart runs the same image.
+  # DO NOT hand-edit: `make image` stamps it.
+  chBackupClientImage: "ghcr.io/cozystack/backup-strategies/backup-http-client:latest"
+  replicas: 2
+  debug: false
+  metrics:
+    enabled: true
+    bindAddress: ":8443"
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+# backupStorage locates the platform bucket the default Strategy object of this
+# chart writes to. The bucket and its credentials Secret are created by the
+# backupstrategy-controller chart, whose values.yaml documents every key; the
+# two charts must be given the same values.
+backupStorage:
+  provisionBucket: true
+  namespace: tenant-root
+  bucketName: cozy-backups
+  bucketNameOverride: ""
+  endpoint: http://seaweedfs-s3.tenant-root.svc.cozy.local:8333
+  region: us-east-1
+  forcePathStyle: true
+  systemSecretName: bucket-cozy-backups-system-credentials
+  endpointCASecretName: ""
+  insecureSkipTLSVerify: false
+  reconcileDefaultObjects: true

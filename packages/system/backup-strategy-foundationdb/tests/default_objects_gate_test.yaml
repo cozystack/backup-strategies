@@ -1,0 +1,70 @@
+suite: default-objects check of the FoundationDB strategy chart
+
+templates:
+  - templates/controller.yaml
+
+release:
+  name: backup-strategy-foundationdb
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "no class binds the default Strategy, so the check is given the object by name"
+    # The check finds what to repair through a BackupClass, and this chart
+    # ships none: without the explicit list a first install would render no
+    # Strategy and nothing would ever force the release to render it.
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
+            value: FoundationDB/cozy-default-foundationdb
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAME
+            value: backup-strategy-foundationdb
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_BACKUPCLASS
+
+  - it: "the check may stamp its own release"
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["helm.toolkit.fluxcd.io"]
+            resources: ["helmreleases"]
+            verbs: ["get", "patch"]
+
+  - it: "reconcileDefaultObjects=false wires no check"
+    template: templates/controller.yaml
+    set:
+      backupStorage:
+        reconcileDefaultObjects: false
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: controller
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_STRATEGIES
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: BACKUP_DEFAULT_OBJECTS_HELMRELEASE_NAME

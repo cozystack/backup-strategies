@@ -151,6 +151,10 @@ type DefaultObjectsGate struct {
 	// BackupClassName is the platform BackupClass whose strategyRefs
 	// enumerate the objects that must exist. Empty disables the gate.
 	BackupClassName string
+	// Strategies lists default Strategy objects to check besides the ones
+	// the BackupClass routes to: a chart whose default Strategy is bound by
+	// no class still has to have it repaired.
+	Strategies []corev1.TypedLocalObjectReference
 	// HelmRelease is the release that renders those objects and is forced
 	// when they are missing. Empty name disables the gate.
 	HelmRelease types.NamespacedName
@@ -233,7 +237,7 @@ func (g *DefaultObjectsGate) SetupWithManager(mgr ctrl.Manager) error {
 
 func (g *DefaultObjectsGate) Start(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("default-objects-gate")
-	if g.BackupClassName == "" || g.HelmRelease.Name == "" || g.HelmRelease.Namespace == "" || !g.Config.IsEnabled() {
+	if (g.BackupClassName == "" && len(g.Strategies) == 0) || g.HelmRelease.Name == "" || g.HelmRelease.Namespace == "" || !g.Config.IsEnabled() {
 		logger.V(1).Info("default backup objects gate disabled",
 			"backupClass", g.BackupClassName,
 			"helmRelease", g.HelmRelease.String(),
@@ -390,11 +394,16 @@ func (g *DefaultObjectsGate) Check(ctx context.Context) ([]string, bool, error) 
 	}
 
 	backupClass := &backupsv1alpha1.BackupClass{}
-	if err := g.Client.Get(ctx, client.ObjectKey{Name: g.BackupClassName}, backupClass); err != nil {
-		if credsErr == nil {
-			defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
+	if g.BackupClassName != "" {
+		if err := g.Client.Get(ctx, client.ObjectKey{Name: g.BackupClassName}, backupClass); err != nil {
+			if credsErr == nil {
+				defaultObjectsCheckErrors.WithLabelValues(g.BackupClassName).Inc()
+			}
+			return needed, forced, errors.Join(append(errs, fmt.Errorf("get BackupClass %s: %w", g.BackupClassName, err))...)
 		}
-		return needed, forced, errors.Join(append(errs, fmt.Errorf("get BackupClass %s: %w", g.BackupClassName, err))...)
+	}
+	for _, ref := range g.Strategies {
+		backupClass.Spec.Strategies = append(backupClass.Spec.Strategies, backupsv1alpha1.BackupClassStrategy{StrategyRef: ref})
 	}
 
 	// With provisionBucket=false (no bucket release) the chart renders

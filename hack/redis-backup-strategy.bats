@@ -23,7 +23,7 @@
 
 load test_helper
 
-CHART=packages/system/backupstrategy-controller
+CHART=packages/system/backup-strategy-redis
 
 # Render the shipped strategy's in-Pod script into $1, substitute the
 # controller-render placeholders (Mode, Release.Name, ObjectKey, Release.Prefix)

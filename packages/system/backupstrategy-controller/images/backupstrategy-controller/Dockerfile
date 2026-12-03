@@ -10,7 +10,6 @@ COPY go.mod go.sum ./
 RUN for attempt in 1 2 3; do GOOS=$TARGETOS GOARCH=$TARGETARCH go mod download && break; [ "$attempt" = 3 ] && exit 1; sleep $((attempt * 10)); done
 
 COPY api api/
-COPY pkg pkg/
 COPY cmd cmd/
 COPY internal internal/
 

@@ -1,0 +1,116 @@
+suite: RBAC of the MongoDB strategy controller — its own strategy kind and its own driver's needs
+
+# Each strategy chart runs its controller under its own ServiceAccount, so a
+# driver reaches only what that driver needs. The negatives name what a
+# sibling driver holds: a rule copied here from another chart's _rules.tpl,
+# or moved into the shared library template, turns them red.
+
+templates:
+  - templates/controller.yaml
+
+release:
+  name: backup-strategy-mongodb
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "ClusterRole, binding and ServiceAccount are the chart's own"
+    # The strategy charts are installed side by side and these names are
+    # cluster-scoped: two charts rendering the same ClusterRole would
+    # overwrite each other's rules on every upgrade, and a binding to a
+    # shared ServiceAccount would pool the permissions the split separates.
+    template: templates/controller.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: backups.cozystack.io:strategy-controller:mongodb
+        documentSelector:
+          path: kind
+          value: ClusterRole
+      - equal:
+          path: roleRef.name
+          value: backups.cozystack.io:strategy-controller:mongodb
+        documentSelector:
+          path: kind
+          value: ClusterRoleBinding
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: backup-strategy-mongodb
+              namespace: cozy-backup-controller
+        documentSelector:
+          path: kind
+          value: ClusterRoleBinding
+      - equal:
+          path: metadata.name
+          value: backup-strategy-mongodb
+        documentSelector:
+          path: kind
+          value: ServiceAccount
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: backup-strategy-mongodb
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: "ClusterRole reads exactly its own strategy kind (mongodbs)"
+    # The cache of this controller watches one strategy kind; a Strategy of
+    # another kind is another chart's to read.
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["strategy.backups.cozystack.io"]
+            resources: ["mongodbs"]
+            verbs: ["get", "list", "watch"]
+      # Every rule of the strategy group, should a second one appear.
+      - equal:
+          path: rules[?(@.apiGroups[0]=="strategy.backups.cozystack.io")].resources
+          value: ["mongodbs"]
+      - notContains:
+          path: rules
+          any: true
+          content:
+            apiGroups: ["strategy.backups.cozystack.io"]
+            resources: ["mariadbs"]
+
+  - it: "least privilege: patches the live cluster but cannot delete it; removes only its own backups; no batch, Velero or CNPG access"
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["psmdb.percona.com"]
+            resources: ["perconaservermongodbs"]
+            verbs: ["get", "list", "watch", "patch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["psmdb.percona.com"]
+            resources: ["perconaservermongodbbackups"]
+            verbs: ["get", "list", "watch", "create", "delete", "patch"]
+      - notContains:
+          path: rules[?(@.resources[0]=="perconaservermongodbrestores")].verbs
+          content: delete
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="batch")]
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="velero.io")]
+      - notExists:
+          path: rules[?(@.apiGroups[0]=="postgresql.cnpg.io")]
+      # Reading every application kind belongs to the generic Job strategy of the
+      # base chart alone; a driver bound to fixed kinds names them.
+      - notExists:
+          path: rules[?(@.resources[0]=="*")]
+      # Deleting BackupClasses is a one-per-cluster duty of the base controller.
+      - notContains:
+          path: rules[?(@.resources[0]=="backupclasses")].verbs
+          content: delete

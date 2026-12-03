@@ -15,8 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/cnpgtypes"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
-	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
 )
 
 const pendingTargetEvent = "Backup target pod not ready: postgres-app-1"

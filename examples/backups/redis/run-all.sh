@@ -42,7 +42,7 @@ print_header "Redis backup/restore demo (namespace: $NAMESPACE)"
 print_header "Step 00: Provision Bucket '${BUCKET_NAME}' in ${NAMESPACE}"
 kubectl -n "$NAMESPACE" apply -f "$SCRIPT_DIR/bucket.yaml"
 # 660s, above this generated release's 600s install timeout; see "Sizing an
-# HR-Ready budget" in docs/agents/e2e-testing.md.
+# HR-Ready budget" in cozystack's docs/agents/e2e-testing.md.
 wait_hr_ready "bucket-${BUCKET_NAME}" 660
 wait_for_field bucketclaims.objectstorage.k8s.io "bucket-${BUCKET_NAME}" \
     '{.status.bucketReady}' true "$NAMESPACE" 300
@@ -113,7 +113,7 @@ fi
 print_header "Step 00c: Create the Redis strategy + BackupClass"
 # Reuse the image the platform's cozy-default-redis strategy runs, so the demo
 # Pod needs no package install at run time. Its presence also confirms the
-# platform default backups stack (backupstrategy-controller + CRDs) is
+# platform default backups stack (backup-strategy-redis + CRDs) is
 # installed, without which the BackupJob below cannot reconcile at all.
 #
 # Wait for it rather than read it once. The strategy is rendered behind a
@@ -125,7 +125,7 @@ print_header "Step 00c: Create the Redis strategy + BackupClass"
 log_substep "Waiting for the platform's cozy-default-redis strategy..."
 kubectl wait --for=create redis.strategy.backups.cozystack.io/cozy-default-redis \
     --timeout=15m >/dev/null \
-    || { log_error "cozy-default-redis strategy did not appear: enable the platform default backups (backupstrategy-controller) before running this demo"; exit 1; }
+    || { log_error "cozy-default-redis strategy did not appear: enable the platform default backups (backup-strategy-redis) before running this demo"; exit 1; }
 CLIENT_IMAGE=$(kubectl get redis.strategy.backups.cozystack.io cozy-default-redis \
     -o jsonpath='{.spec.template.spec.containers[?(@.name=="redis-backup")].image}')
 [[ -n "$CLIENT_IMAGE" ]] || { log_error "cozy-default-redis strategy has no redis-backup container image"; exit 1; }

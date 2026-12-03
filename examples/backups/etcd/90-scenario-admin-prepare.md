@@ -10,13 +10,10 @@ prerequisite hand-off ends at "tenants can author `BackupJob` /
 - `packages/system/etcd-operator` ships the cozystack-authored `etcd-operator`
   (`etcd-operator.cozystack.io/v1alpha2`; CRDs: `EtcdCluster`, `EtcdMember`,
   `EtcdSnapshot`).
-- `packages/system/backupstrategy-controller` ships the
-  `strategy.backups.cozystack.io/v1alpha1` API and the controllers that
-  dispatch `BackupJob` / `RestoreJob` to the per-app driver. The
-  cluster admin verifies both are running:
+- `packages/system/backup-strategy-etcd` ships the `strategy.backups.cozystack.io/v1alpha1` `Etcd` kind and the controller that drives `BackupJob` / `RestoreJob` for it. The cluster admin verifies both are running:
   ```sh
   kubectl -n cozy-etcd-operator get deploy
-  kubectl -n cozy-backupstrategy-controller get deploy
+  kubectl -n cozy-backup-controller get deploy backup-strategy-etcd
   ```
 
 ## 2. Apply the cluster-scoped Etcd strategy

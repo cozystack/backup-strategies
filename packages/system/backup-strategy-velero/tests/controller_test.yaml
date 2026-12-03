@@ -1,0 +1,54 @@
+suite: controller of the Velero strategy — the driver it runs
+
+templates:
+  - templates/controller.yaml
+  - templates/velero-bsl.yaml
+
+release:
+  name: backup-strategy-velero
+  namespace: cozy-backup-controller
+
+tests:
+  - it: "runs the Velero driver only: --strategies=Velero, without the one-per-cluster duties"
+    # An empty --strategies runs every driver, under a ClusterRole that covers
+    # one. --base-controller belongs to the backupstrategy-controller chart:
+    # a second holder would race it over the leftovers of the single
+    # controller.
+    template: templates/controller.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      # Anchor: the negatives below address a container by index, and notContains
+      # passes whenever its path resolves to something without the forbidden
+      # content, a different container included.
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: controller
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --strategies=Velero
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --base-controller
+
+  - it: "the credentials are projected into the namespace the BackupStorageLocation is rendered in"
+    # backupStorage.systemNamespaces and velero.namespace are two values
+    # written independently. The BSL reads cozy-backups-creds from its own
+    # namespace, where only this projection puts it.
+    set:
+      backupStorage.bucketNameOverride: test-bucket
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_SYSTEM_NAMESPACES
+            value: cozy-velero
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - equal:
+          path: metadata.namespace
+          value: cozy-velero
+        template: templates/velero-bsl.yaml

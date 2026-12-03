@@ -1,6 +1,6 @@
 # RabbitMQ definitions backup strategy for this demo. It mirrors the shipped
 # cozy-default-rabbitmq strategy
-# (packages/system/backupstrategy-controller/templates/strategy-rabbitmq-default.yaml)
+# (packages/system/backup-strategy-rabbitmq/templates/strategy-rabbitmq-default.yaml)
 # but points at this demo's own Bucket instead of the platform cozy-backups
 # system bucket, so the round-trip is self-contained. The in-Pod curl script is
 # kept identical to the shipped one; only the S3 coordinates differ.

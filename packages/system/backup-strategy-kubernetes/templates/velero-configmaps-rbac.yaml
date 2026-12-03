@@ -1,0 +1,27 @@
+{{/*
+  Resource modifiers of a Velero restore are ConfigMaps in the Velero
+  namespace. Only there may the controller write ConfigMaps.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.strategy.name }}
+  namespace: {{ .Values.velero.namespace }}
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["create", "get", "list", "delete", "deletecollection", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.strategy.name }}
+  namespace: {{ .Values.velero.namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Values.strategy.name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ .Values.strategy.name }}
+  namespace: {{ .Release.Namespace }}

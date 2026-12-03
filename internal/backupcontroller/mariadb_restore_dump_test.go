@@ -16,9 +16,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/mariadbapp"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/mariadbtypes"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
-	"github.com/cozystack/cozystack/internal/backupcontroller/mariadbapp"
-	"github.com/cozystack/cozystack/internal/backupcontroller/mariadbtypes"
 )
 
 // The source run of the restore fixture: operator Backup op-bk of

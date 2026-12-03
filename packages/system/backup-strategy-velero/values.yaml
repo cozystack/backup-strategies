@@ -1,0 +1,72 @@
+strategy:
+  kind: Velero
+  resource: veleroes
+  name: backup-strategy-velero
+  # The chart's bindings are a fragment of this BackupClass.
+  class: cozy-default
+  backupClass: cozy-default-velero
+  bindings:
+  - application: VMInstance
+    strategy: cozy-default-velero-vminstance
+  - application: VMDisk
+    strategy: cozy-default-velero-vmdisk
+backupStrategyController:
+  image: "ghcr.io/cozystack/backup-strategies/backupstrategy-controller:latest"
+  replicas: 2
+  debug: false
+  metrics:
+    enabled: true
+    bindAddress: ":8443"
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+# backupStorage locates the platform bucket the default Strategy object of this
+# chart writes to. The bucket and its credentials Secret are created by the
+# backupstrategy-controller chart, whose values.yaml documents every key; the
+# two charts must be given the same values.
+backupStorage:
+  provisionBucket: true
+  namespace: tenant-root
+  bucketName: cozy-backups
+  bucketNameOverride: ""
+  endpoint: http://seaweedfs-s3.tenant-root.svc.cozy.local:8333
+  region: us-east-1
+  forcePathStyle: true
+  systemSecretName: bucket-cozy-backups-system-credentials
+  endpointCASecretName: ""
+  insecureSkipTLSVerify: false
+  # systemNamespaces lists the namespaces the controller keeps a copy of the
+  # bucket credentials in. Velero reads its BackupStorageLocation credential
+  # from its own namespace.
+  systemNamespaces:
+    - cozy-velero
+  reconcileDefaultObjects: true
+# velero — BSL rendering. The cozy-default BackupStorageLocation is
+# created in cozy-velero by templates/velero-bsl.yaml so endpoint/bucket/
+# region come from the same backupStorage block used by Strategy CRs and
+# the projector, eliminating drift.
+#
+# bslEnabled defaults to TRUE because cozystack.velero is a hard
+# dependsOn for this PackageSource (see
+# packages/core/platform/sources/backupstrategy-controller.yaml) — the
+# Velero CRDs are guaranteed to exist by the time this chart installs.
+# The BSL template additionally gates itself on a populated BucketClaim
+# status via the bucketName helper, so on a bootstrap install the BSL
+# materialises only after the platform Bucket reconciles AND the
+# DefaultObjectsGate has forced a real Helm upgrade (an interval reconcile
+# alone does not re-render). Setting this
+# to false is an explicit opt-out for clusters that disable VM backups
+# entirely and want to avoid the cluster-default BSL. In that case the
+# cozy-default-velero-vminstance / -vmdisk Strategy CRs are gated off the
+# same flag and are NOT rendered either, so the DefaultObjectsGate does
+# not expect them (it would otherwise force a Helm upgrade forever against
+# a render that can never produce them). VM BackupJobs against cozy-default
+# still fail, because the BackupClass keeps routing VMInstance / VMDisk to
+# those absent strategies.
+velero:
+  bslEnabled: true
+  namespace: cozy-velero

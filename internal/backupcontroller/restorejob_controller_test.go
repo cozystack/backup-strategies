@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -20,90 +21,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 )
 
-// TestStrategyKindForRestoreJob asserts the dispatcher correctly identifies
-// the strategy that produced a RestoreJob's side state. Locks in the bug
-// fix: previously the cleanup ran Velero-only deletion regardless of the
-// RestoreJob's actual strategy, papered over by the fact that DeleteAllOf
-// is a no-op when nothing matches the label selector.
-func TestStrategyKindForRestoreJob(t *testing.T) {
-	apiGroup := strategyv1alpha1.GroupVersion.Group
-	cases := []struct {
-		name       string
-		backupKind string
-		want       string
-	}{
-		{"velero strategy", strategyv1alpha1.VeleroStrategyKind, strategyv1alpha1.VeleroStrategyKind},
-		{"cnpg strategy", strategyv1alpha1.CNPGStrategyKind, strategyv1alpha1.CNPGStrategyKind},
-		{"job strategy", strategyv1alpha1.JobStrategyKind, strategyv1alpha1.JobStrategyKind},
-		{"mariadb strategy", strategyv1alpha1.MariaDBStrategyKind, strategyv1alpha1.MariaDBStrategyKind},
-		{"etcd strategy", strategyv1alpha1.EtcdStrategyKind, strategyv1alpha1.EtcdStrategyKind},
-		{"kafka strategy", strategyv1alpha1.KafkaStrategyKind, strategyv1alpha1.KafkaStrategyKind},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rj := &backupsv1alpha1.RestoreJob{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "rj"},
-				Spec: backupsv1alpha1.RestoreJobSpec{
-					BackupRef: corev1.LocalObjectReference{Name: "bk"},
-				},
-			}
-			backup := &backupsv1alpha1.Backup{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "bk"},
-				Spec: backupsv1alpha1.BackupSpec{
-					StrategyRef: corev1.TypedLocalObjectReference{
-						APIGroup: &apiGroup,
-						Kind:     tc.backupKind,
-						Name:     "strategy",
-					},
-				},
-			}
-			c := newRestoreJobTestClient(t, rj, backup)
-			got, err := strategyKindForRestoreJob(context.Background(), c, rj)
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("got %q want %q", got, tc.want)
-			}
-		})
-	}
-
-	t.Run("missing backup yields empty kind and an error", func(t *testing.T) {
-		rj := &backupsv1alpha1.RestoreJob{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "rj"},
-			Spec: backupsv1alpha1.RestoreJobSpec{
-				BackupRef: corev1.LocalObjectReference{Name: "missing"},
-			},
-		}
-		c := newRestoreJobTestClient(t, rj)
-		got, err := strategyKindForRestoreJob(context.Background(), c, rj)
-		if got != "" {
-			t.Errorf("expected empty string for missing backup, got %q", got)
-		}
-		if err == nil {
-			t.Errorf("expected an error for missing backup, got nil")
-		}
-	})
-}
-
-// TestCleanupOnDelete_CNPG_DoesNotTouchVeleroNamespace asserts the dispatch
-// branch: a CNPG RestoreJob's deletion must not issue DeleteAllOf against
-// cozy-velero. We seed a Velero Restore in cozy-velero that *would* match
-// the CNPG RestoreJob's labels - so if the dispatcher mistakenly fell into
-// the Velero cleanup branch, DeleteAllOf would reap it. The previous
-// regression test seeded a different-owner stray, which left it alone
-// regardless of which cleanup branch ran (DeleteAllOf with a label selector
-// is a no-op against non-matching objects), so it passed even on the broken
-// implementation.
-func TestCleanupOnDelete_CNPG_DoesNotTouchVeleroNamespace(t *testing.T) {
+// TestRestoreJobDelete_CNPG_DoesNotTouchVeleroNamespace: deleting a CNPG
+// RestoreJob must not reach into cozy-velero. The seeded Velero Restore
+// carries the RestoreJob's owner labels, so a Velero cleanup run for the
+// wrong driver would reap it; a Restore with other labels would survive
+// either way and prove nothing.
+func TestRestoreJobDelete_CNPG_DoesNotTouchVeleroNamespace(t *testing.T) {
 	apiGroup := strategyv1alpha1.GroupVersion.Group
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: deletingRestoreJobMeta("tenant", "rj", restoreJobFinalizer),
 		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
 	}
 	backup := &backupsv1alpha1.Backup{
@@ -114,11 +45,6 @@ func TestCleanupOnDelete_CNPG_DoesNotTouchVeleroNamespace(t *testing.T) {
 			},
 		},
 	}
-	// Pre-seed a Velero Restore that *matches* the CNPG RestoreJob's owner
-	// labels. CNPG dispatch must not enter cleanupVeleroRestore, so this
-	// object must survive. If the dispatcher regresses to the old
-	// unconditional Velero cleanup, DeleteAllOf will reap it and the test
-	// will fail.
 	owned := &velerov1.Restore{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: veleroNamespace,
@@ -132,7 +58,7 @@ func TestCleanupOnDelete_CNPG_DoesNotTouchVeleroNamespace(t *testing.T) {
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	reconcileRestoreJobDelete(t, r, rj)
 
 	got := &velerov1.Restore{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got); err != nil {
@@ -140,20 +66,13 @@ func TestCleanupOnDelete_CNPG_DoesNotTouchVeleroNamespace(t *testing.T) {
 	}
 }
 
-// TestCleanupOnDelete_FoundationDB_DoesNotTouchVeleroNamespace mirrors the
-// CNPG cleanup test for the FoundationDB strategy. The dispatch switch in
-// cleanupOnDelete groups CNPG / Job / Altinity / MariaDB / FoundationDB
-// into the no-op cleanup branch (none of them materialise namespaced
-// artefacts in cozy-velero that outlive the RestoreJob). A future
-// refactor that drops FoundationDB from the no-op group would fall
-// through to the conservative `default` branch which runs the Velero
-// cleanup unconditionally - and silently start reaping matching
-// velero.io/Restore objects in cozy-velero. Seeding a label-matching
-// Velero Restore proves the FoundationDB branch stays no-op.
-func TestCleanupOnDelete_FoundationDB_DoesNotTouchVeleroNamespace(t *testing.T) {
+// TestRestoreJobDelete_FoundationDB_DoesNotTouchVeleroNamespace mirrors the
+// CNPG case: the FoundationDB driver leaves nothing in cozy-velero, so a
+// label-matching Velero Restore must survive the deletion.
+func TestRestoreJobDelete_FoundationDB_DoesNotTouchVeleroNamespace(t *testing.T) {
 	apiGroup := strategyv1alpha1.GroupVersion.Group
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: deletingRestoreJobMeta("tenant", "rj", restoreJobFinalizer),
 		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
 	}
 	backup := &backupsv1alpha1.Backup{
@@ -177,7 +96,7 @@ func TestCleanupOnDelete_FoundationDB_DoesNotTouchVeleroNamespace(t *testing.T) 
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	reconcileRestoreJobDelete(t, r, rj)
 
 	got := &velerov1.Restore{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got); err != nil {
@@ -185,23 +104,15 @@ func TestCleanupOnDelete_FoundationDB_DoesNotTouchVeleroNamespace(t *testing.T) 
 	}
 }
 
-// TestCleanupOnDelete_Etcd_DoesNotTouchVeleroNamespace mirrors the
-// CNPG / FoundationDB cleanup tests for the Etcd strategy. The Etcd
-// driver does not materialise namespaced artefacts in cozy-velero
-// (the destructive in-place flow's side state lives on the RestoreJob
-// itself as the EtcdClusterSpecCaptured + TargetPurged conditions,
-// and the operator-side EtcdCluster is owned by the source
-// HelmRelease). A future refactor that drops Etcd from the no-op
-// group would fall through to the conservative `default` branch
-// which runs the Velero cleanup unconditionally - silently reaping
-// matching velero.io/Restore objects on label match and emitting a
-// misleading "Failed to delete Velero Restore" event on
-// non-Etcd-related apiserver errors. Seeding a label-matching Velero
-// Restore proves the Etcd branch stays no-op.
-func TestCleanupOnDelete_Etcd_DoesNotTouchVeleroNamespace(t *testing.T) {
+// TestRestoreJobDelete_Etcd_DoesNotTouchVeleroNamespace mirrors the CNPG
+// case. The Etcd driver's side state lives on the RestoreJob itself (the
+// EtcdClusterSpecCaptured and TargetPurged conditions) and the EtcdCluster
+// belongs to the source HelmRelease, so nothing in cozy-velero is its to
+// delete.
+func TestRestoreJobDelete_Etcd_DoesNotTouchVeleroNamespace(t *testing.T) {
 	apiGroup := strategyv1alpha1.GroupVersion.Group
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: deletingRestoreJobMeta("tenant", "rj", restoreJobFinalizer),
 		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
 	}
 	backup := &backupsv1alpha1.Backup{
@@ -225,7 +136,7 @@ func TestCleanupOnDelete_Etcd_DoesNotTouchVeleroNamespace(t *testing.T) {
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	reconcileRestoreJobDelete(t, r, rj)
 
 	got := &velerov1.Restore{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got); err != nil {
@@ -233,18 +144,14 @@ func TestCleanupOnDelete_Etcd_DoesNotTouchVeleroNamespace(t *testing.T) {
 	}
 }
 
-// TestCleanupOnDelete_Kafka_DoesNotTouchVeleroNamespace mirrors the sibling
-// cleanup tests for the Kafka metadata strategy. The Kafka driver's restore
-// runs a one-shot Job owned by the RestoreJob and writes only to the Kafka
-// cluster via the Admin API — it materialises nothing in cozy-velero. Dropping
-// Kafka from the no-op group would fall through to the conservative `default`
-// branch, which runs the Velero cleanup unconditionally and, on a cluster with
-// velero.bslEnabled=false, that is every Kafka RestoreJob deletion. Seeding a
-// label-matching Velero Restore proves the Kafka branch stays no-op.
-func TestCleanupOnDelete_Kafka_DoesNotTouchVeleroNamespace(t *testing.T) {
+// TestRestoreJobDelete_Kafka_DoesNotTouchVeleroNamespace mirrors the CNPG
+// case. The Kafka restore runs a one-shot Job owned by the RestoreJob and
+// writes only to the Kafka cluster, so nothing in cozy-velero is its to
+// delete.
+func TestRestoreJobDelete_Kafka_DoesNotTouchVeleroNamespace(t *testing.T) {
 	apiGroup := strategyv1alpha1.GroupVersion.Group
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: deletingRestoreJobMeta("tenant", "rj", restoreJobFinalizer),
 		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
 	}
 	backup := &backupsv1alpha1.Backup{
@@ -268,7 +175,7 @@ func TestCleanupOnDelete_Kafka_DoesNotTouchVeleroNamespace(t *testing.T) {
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	reconcileRestoreJobDelete(t, r, rj)
 
 	got := &velerov1.Restore{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got); err != nil {
@@ -276,12 +183,12 @@ func TestCleanupOnDelete_Kafka_DoesNotTouchVeleroNamespace(t *testing.T) {
 	}
 }
 
-// TestCleanupOnDelete_Velero_DeletesOwnedRestore confirms the dispatcher
-// still routes Velero RestoreJob deletions to the Velero cleanup path.
-func TestCleanupOnDelete_Velero_DeletesOwnedRestore(t *testing.T) {
+// TestRestoreJobDelete_Velero_DeletesOwnedRestore: a Velero RestoreJob's
+// deletion reaps the Velero Restore it created.
+func TestRestoreJobDelete_Velero_DeletesOwnedRestore(t *testing.T) {
 	apiGroup := strategyv1alpha1.GroupVersion.Group
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: deletingRestoreJobMeta("tenant", "rj", restoreJobFinalizer),
 		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "bk"}},
 	}
 	backup := &backupsv1alpha1.Backup{
@@ -305,7 +212,7 @@ func TestCleanupOnDelete_Velero_DeletesOwnedRestore(t *testing.T) {
 	c := newRestoreJobTestClient(t, rj, backup, owned)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	reconcileRestoreJobDelete(t, r, rj)
 
 	got := &velerov1.Restore{}
 	err := c.Get(context.Background(), client.ObjectKeyFromObject(owned), got)
@@ -314,17 +221,14 @@ func TestCleanupOnDelete_Velero_DeletesOwnedRestore(t *testing.T) {
 	}
 }
 
-// TestCleanupOnDelete_BackupUnreadable_DoesNotEmitVeleroCleanupEvent asserts
-// that when the referenced Backup cannot be read - so we cannot tell which
-// driver produced the RestoreJob - cleanup does NOT surface a CleanupFailed
-// Warning event, even on a cluster without the Velero CRDs (a supported
-// configuration) where the speculative Velero List/DeleteAllOf fails.
-// Regression: the old default branch ran cleanupVeleroRestore
-// unconditionally and emitted CleanupFailed (and errored on every delete)
-// for non-Velero / Velero-less clusters.
-func TestCleanupOnDelete_BackupUnreadable_DoesNotEmitVeleroCleanupEvent(t *testing.T) {
+// TestRestoreJobDelete_BackupUnreadable_DoesNotEmitVeleroCleanupEvent: when
+// the referenced Backup cannot be read the job cannot be attributed to a
+// driver, so the speculative Velero cleanup must stay quiet - no
+// CleanupFailed Warning - even on a cluster without the Velero CRDs (a
+// supported configuration), where the Velero List and DeleteAllOf fail.
+func TestRestoreJobDelete_BackupUnreadable_DoesNotEmitVeleroCleanupEvent(t *testing.T) {
 	rj := &backupsv1alpha1.RestoreJob{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "rj"},
+		ObjectMeta: deletingRestoreJobMeta("tenant", "rj", restoreJobFinalizer),
 		Spec:       backupsv1alpha1.RestoreJobSpec{BackupRef: corev1.LocalObjectReference{Name: "missing"}},
 	}
 	s := runtime.NewScheme()
@@ -357,13 +261,30 @@ func TestCleanupOnDelete_BackupUnreadable_DoesNotEmitVeleroCleanupEvent(t *testi
 	rec := record.NewFakeRecorder(10)
 	r := &RestoreJobReconciler{Client: c, Recorder: rec}
 
-	r.cleanupOnDelete(context.Background(), rj)
+	reconcileRestoreJobDelete(t, r, rj)
 
 	select {
 	case ev := <-rec.Events:
 		t.Fatalf("expected no event for unreadable-Backup cleanup, got %q", ev)
 	default:
 	}
+}
+
+// deletingRestoreJobMeta is the metadata of a RestoreJob whose deletion the
+// given finalizers hold back. The fake client refuses a deletionTimestamp on
+// an object without finalizers.
+func deletingRestoreJobMeta(namespace, name string, finalizers ...string) metav1.ObjectMeta {
+	now := metav1.Now()
+	return metav1.ObjectMeta{Namespace: namespace, Name: name, DeletionTimestamp: &now, Finalizers: finalizers}
+}
+
+func reconcileRestoreJobDelete(t *testing.T, r *RestoreJobReconciler, rj *backupsv1alpha1.RestoreJob) reconcile.Result {
+	t.Helper()
+	res, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(rj)})
+	if err != nil {
+		t.Fatalf("Reconcile of deleted RestoreJob: %v", err)
+	}
+	return res
 }
 
 func newRestoreJobTestClient(t *testing.T, objs ...client.Object) client.Client {
@@ -379,13 +300,12 @@ func newRestoreJobTestClient(t *testing.T, objs ...client.Object) client.Client 
 		Build()
 }
 
-// TestReconcileRestore_UnsupportedKindInPlatformAPIGroup_IsTerminal
-// mirrors the BackupJob counterpart (round-9 blocker #6, round-10
-// blocker #2): a Backup whose strategyRef points at an unknown Kind
-// inside the platform APIGroup must terminally fail the RestoreJob
-// BEFORE credentials projection runs, so cozy-backups-creds is not
-// leaked into the tenant namespace by an unowned strategy.
-func TestReconcileRestore_UnsupportedKindInPlatformAPIGroup_IsTerminal(t *testing.T) {
+// TestReconcileRestore_UnknownKindInPlatformAPIGroup_IsLeftUntouched: a
+// Backup whose strategyRef names a Kind no driver here knows belongs to no
+// driver, so the RestoreJob is neither claimed nor failed, and
+// cozy-backups-creds is not projected into the tenant namespace for a
+// strategy this controller does not run.
+func TestReconcileRestore_UnknownKindInPlatformAPIGroup_IsLeftUntouched(t *testing.T) {
 	platformGroup := strategyv1alpha1.GroupVersion.Group
 	bk := &backupsv1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-acme", Name: "bk-bad"},
@@ -403,19 +323,26 @@ func TestReconcileRestore_UnsupportedKindInPlatformAPIGroup_IsTerminal(t *testin
 	}
 	c := newRestoreJobTestClient(t, rj, bk)
 	r := &RestoreJobReconciler{Client: c, Recorder: record.NewFakeRecorder(10)}
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "tenant-acme", Name: "rj-bad"}}); err != nil {
+	res, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "tenant-acme", Name: "rj-bad"}})
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if res != (reconcile.Result{}) {
+		t.Fatalf("expected an empty result, got %+v", res)
 	}
 	got := &backupsv1alpha1.RestoreJob{}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant-acme", Name: "rj-bad"}, got); err != nil {
 		t.Fatalf("get RestoreJob: %v", err)
 	}
-	if got.Status.Phase != backupsv1alpha1.RestoreJobPhaseFailed {
-		t.Fatalf("expected Phase=Failed, got %q", got.Status.Phase)
+	if !apiequality.Semantic.DeepEqual(got.Status, backupsv1alpha1.RestoreJobStatus{}) {
+		t.Fatalf("expected no status write, got %+v", got.Status)
+	}
+	if len(got.Finalizers) != 0 {
+		t.Fatalf("expected no finalizer, got %v", got.Finalizers)
 	}
 	leaked := &corev1.Secret{}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "tenant-acme", Name: "cozy-backups-creds"}, leaked); err == nil {
-		t.Fatalf("unsupported-Kind RestoreJob leaked cozy-backups-creds into tenant namespace")
+		t.Fatalf("unknown-Kind RestoreJob leaked cozy-backups-creds into tenant namespace")
 	}
 }
 

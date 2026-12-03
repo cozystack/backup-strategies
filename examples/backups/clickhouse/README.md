@@ -62,7 +62,7 @@ All variables come from `00-helpers.sh`:
 
 ## Prerequisites
 
-- Cozystack cluster with the backup-controller and backupstrategy-controller installed.
+- Cozystack cluster with the backup-controller and the Altinity strategy controller `backup-strategy-altinity` installed.
 - `kubectl`, `jq`, and (for `04`+) the ClickHouse operator deployed by the chart.
 
 ### Who can run step 03

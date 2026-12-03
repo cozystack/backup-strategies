@@ -11,7 +11,7 @@
 # RestoreJob (waits Succeeded).
 #
 # Override NAMESPACE / BACKUP_STORAGE_LOCATION / TARGET_NAMESPACE via the
-# environment; see 00-helpers.sh. hack/e2e-chainsaw/vminstance/ drives this file
+# environment; see 00-helpers.sh. hack/e2e-chainsaw/backup-vminstance/ drives this file
 # as the vminstance-2-backup-roundtrip e2e test, run un-gated in CI.
 set -euo pipefail
 

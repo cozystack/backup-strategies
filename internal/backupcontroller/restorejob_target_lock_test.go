@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
 )
 
@@ -219,7 +219,9 @@ func TestReconcileRestore_ConcurrentRestoreReadsPastTheCache(t *testing.T) {
 	staleZeta.CreationTimestamp = t0
 	alpha := lockRestore("alpha", "bk", "", nil, "")
 	alpha.CreationTimestamp = t0
-	alpha.Finalizers = []string{restoreJobFinalizer}
+	// Already claimed, so the pass writes nothing before the gate: the two
+	// fakes do not share resourceVersions the way a cache and its API server do.
+	alpha.Finalizers = []string{restoreJobFinalizerFor(strategyv1alpha1.CNPGStrategyKind)}
 	startedZeta := staleZeta.DeepCopy()
 	startedZeta.Status.Phase = backupsv1alpha1.RestoreJobPhaseRunning
 	startedZeta.Status.StartedAt = &t0

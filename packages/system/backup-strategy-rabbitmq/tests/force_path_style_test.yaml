@@ -1,0 +1,103 @@
+suite: forcePathStyle — one normalised boolean for the controller and the RabbitMQ script
+
+#           backupStorage.forcePathStyle reaches consumers that read it differently:
+#           the controller parses it with strconv.ParseBool, and the RabbitMQ definitions script compares the string with "false".
+#
+# The chart accepts the spellings of both strconv.ParseBool and YAML 1.1,
+# hands each consumer "true" or "false", and refuses anything else, so a
+# spelling cannot mean path style to one driver and not to another.
+#
+#           Every accepted spelling is walked through the controller in
+#           tests/force_path_style_test.yaml of the backupstrategy-controller chart.
+
+templates:
+  - templates/controller.yaml
+  - templates/strategy-rabbitmq-default.yaml
+
+release:
+  name: t
+  namespace: cozy-backup-controller
+
+set:
+  backupStorage.bucketNameOverride: test-bucket
+
+tests:
+  - it: "forcePathStyle 'T' reaches the controller and the RabbitMQ script as true"
+    set:
+      backupStorage.forcePathStyle: "T"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_FORCE_PATH_STYLE
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_FORCE_PATH_STYLE
+            value: "true"
+        template: templates/strategy-rabbitmq-default.yaml
+
+  - it: "forcePathStyle 'yes' reaches the controller and the RabbitMQ script as true"
+    set:
+      backupStorage.forcePathStyle: "yes"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_FORCE_PATH_STYLE
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_FORCE_PATH_STYLE
+            value: "true"
+        template: templates/strategy-rabbitmq-default.yaml
+
+  - it: "forcePathStyle 'False' reaches the controller and the RabbitMQ script as false"
+    set:
+      backupStorage.forcePathStyle: "False"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_FORCE_PATH_STYLE
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_FORCE_PATH_STYLE
+            value: "false"
+        template: templates/strategy-rabbitmq-default.yaml
+
+  - it: "forcePathStyle 'off' reaches the controller and the RabbitMQ script as false"
+    set:
+      backupStorage.forcePathStyle: "off"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BACKUP_STORAGE_FORCE_PATH_STYLE
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+        template: templates/controller.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: S3_FORCE_PATH_STYLE
+            value: "false"
+        template: templates/strategy-rabbitmq-default.yaml

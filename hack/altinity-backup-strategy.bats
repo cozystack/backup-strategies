@@ -26,7 +26,7 @@
 
 load test_helper
 
-CHART=packages/system/backupstrategy-controller
+CHART=packages/system/backup-strategy-altinity
 
 # Render the shipped strategy's in-Pod script into $1 and substitute the
 # controller-render placeholders the way the driver fills them: $2 mode, $3

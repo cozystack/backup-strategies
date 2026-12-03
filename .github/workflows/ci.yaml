@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io/cozystack/backup-strategies
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # helm-controller renders the charts with Helm 3, so they are rendered
+      # and tested with it here.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.21.2
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error title=gofmt::not formatted: $unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: make vet
+      - name: shellcheck
+        run: shellcheck hack/*.sh
+      # Every chart must render offline. bucketNameOverride stands in for the
+      # bucket name the charts read from the cluster.
+      - name: Render charts
+        run: |
+          for chart in packages/system/*/; do
+            helm template lint "$chart" --namespace cozy-backup-controller \
+              --set backupStorage.bucketNameOverride=lint > /dev/null
+          done
+      # Generated code and CRDs come from hack/update-codegen.sh only.
+      - name: Codegen drift
+        run: |
+          make generate
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            echo "::error title=codegen::run 'make generate' and commit the result"
+            exit 1
+          fi
+
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # helm-controller renders the charts with Helm 3, so they are rendered
+      # and tested with it here.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.21.2
+      # The helm-unittest plugin embeds its own Helm, so its version is
+      # pinned: a plugin release must not change test results.
+      - name: Set up test toolchain
+        env:
+          HELM_UNITTEST_VERSION: "1.1.2"
+          BATS_VERSION: "1.14.0"
+          BATS_COMMIT: eb7f42f8d608ac693d7a4b67474f6714ea68cfc5
+        run: |
+          set -euo pipefail
+          helm plugin install https://github.com/helm-unittest/helm-unittest --version "v${HELM_UNITTEST_VERSION}"
+          bats_source="$RUNNER_TEMP/bats-core"
+          git clone --quiet --depth=1 --branch "v$BATS_VERSION" https://github.com/bats-core/bats-core.git "$bats_source"
+          test "$(git -C "$bats_source" rev-parse HEAD)" = "$BATS_COMMIT"
+          sudo "$bats_source/install.sh" /usr/local
+      - name: Go tests
+        run: make test
+      - name: Helm unit tests
+        run: make helm-unit-tests
+      - name: Bats unit tests
+        run: make bats-unit-tests
+
+  images:
+    name: Images and packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The client images run their package installs under the target architecture.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: github.event_name == 'push'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build
+        if: github.event_name == 'pull_request'
+        run: make images TAG="pr-${{ github.event.pull_request.number }}"
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: fluxcd/flux2/action@04acaec6161ac4fb1a82ffafa88901c03271d34f # v2.8.6
+        if: github.event_name == 'push'
+      # A push to main publishes :main, which the nightly e2e installs. A
+      # version tag publishes that version and moves :latest, which the
+      # committed values.yaml files name.
+      - name: Build and publish
+        if: github.event_name == 'push'
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = tag ]; then
+            tag="$REF_NAME" extra=latest
+          else
+            tag=main extra="sha-${GITHUB_SHA}"
+          fi
+          make images packages PUSH=1 PLATFORM=linux/amd64,linux/arm64 TAG="$tag" EXTRA_TAGS="$extra"
+          echo "packages artifact: oci://${REGISTRY}/packages:${tag}@$(cat _out/packages.digest)" >> "$GITHUB_STEP_SUMMARY"

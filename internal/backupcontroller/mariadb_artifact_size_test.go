@@ -16,10 +16,10 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/mariadbapp"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/mariadbtypes"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
-	"github.com/cozystack/cozystack/internal/backupcontroller/mariadbapp"
-	"github.com/cozystack/cozystack/internal/backupcontroller/mariadbtypes"
 )
 
 func dumpKey(prefix string, ts time.Time, compression string) string {

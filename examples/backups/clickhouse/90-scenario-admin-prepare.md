@@ -6,8 +6,7 @@ referencing the BackupClass created here, with no further admin action.
 
 ## Prerequisites
 
-- A running Cozystack cluster with the backup-controller and
-  backupstrategy-controller installed.
+- A running Cozystack cluster with the backup-controller and the Altinity strategy controller `backup-strategy-altinity` installed.
 - `kubectl` access with permissions to create cluster-scoped
   `Altinity.strategy.backups.cozystack.io` and `BackupClass.backups.cozystack.io`.
 - Reachable S3-compatible storage. The demo uses the in-cluster `Bucket` app

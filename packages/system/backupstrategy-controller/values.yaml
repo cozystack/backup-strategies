@@ -1,67 +1,15 @@
+strategy:
+  kind: Job
+  resource: jobs
+  name: backupstrategy-controller
+  # The base controller releases the finalizers the former single controller
+  # left on Backups and RestoreJobs that belong to no driver.
+  baseController: true
+  # The class the strategy charts contribute their bindings to. This chart
+  # renders it without bindings.
+  backupClass: cozy-default
 backupStrategyController:
-  image: "ghcr.io/cozystack/cozystack/backupstrategy-controller:v1.6.0@sha256:e8bf0521d1d1d8b90ebe66e9013010887033ba2653901799d57f2df47c9d879e"
-  # chBackupClientImage is rendered into the Altinity strategy Pod, which drives
-  # clickhouse-backup's HTTP API with curl + jq. rabbitmqBackupClientImage is
-  # rendered into the RabbitMQ strategy Pod, which calls the management API and
-  # moves the definitions export to S3 with curl --aws-sigv4. Both run the
-  # images/backup-http-client/ image (alpine + curl + jq + ca-certificates) and
-  # must hold the same ref: one repository pinned at two digests fails the
-  # release promotion (hack/image-pin-consistency.bats). They are separate keys
-  # so either strategy can move to its own image later.
-  # DO NOT hand-edit: `make image` stamps both.
-  chBackupClientImage: "ghcr.io/cozystack/cozystack/backup-http-client:v1.6.0"
-  rabbitmqBackupClientImage: "ghcr.io/cozystack/cozystack/backup-http-client:v1.6.0"
-  # redisBackupClientImage is rendered into the Redis strategy Pod. The
-  # spotahome operator ships no backup CRD, so the strategy runs a one-shot Job
-  # that dumps an RDB snapshot to S3 and, on restore, loads it into a throwaway
-  # redis to emit a faithful replay stream. It ships its own image (redis 8 +
-  # curl) built from images/redis-backup/; `make image` re-digests this value.
-  redisBackupClientImage: "ghcr.io/cozystack/cozystack/redis-backup:v1.6.0"
-  # redisBackupActiveDeadlineSeconds bounds one backup/restore Job so a run that
-  # wedges (e.g. a --rdb dump blocking on a stalled master) becomes a Failed Job
-  # the driver reports, rather than a Running BackupJob a cron Plan stacks behind.
-  # The driver promotes this to the Job's activeDeadlineSeconds, so it bounds the
-  # whole run across retries, not each Pod attempt separately.
-  redisBackupActiveDeadlineSeconds: 3600
-  # redisBackupResources sizes the Redis strategy Pod. Restore is the demanding
-  # side: the throwaway loader holds the whole dataset in memory and writes the
-  # RDB plus its AOF rewrite to ephemeral storage, so a large Redis needs memory
-  # and ephemeral-storage well above the backup's. Raise these for tenants with
-  # large instances; the defaults suit small-to-medium ones.
-  redisBackupResources:
-    requests:
-      cpu: 10m
-      memory: 64Mi
-      ephemeral-storage: 256Mi
-    limits:
-      cpu: "1"
-      memory: 1Gi
-      ephemeral-storage: 4Gi
-  # kubernetesBackupClientImage is rendered into the Kubernetes strategy Pod,
-  # which dumps a tenant cluster's etcd prefix with etcdctl and moves it to S3
-  # with curl. Built from images/kubernetes-backup/; `make image` re-digests it.
-  kubernetesBackupClientImage: "ghcr.io/cozystack/cozystack/kubernetes-backup:v1.6.0"
-  # kubernetesBackupActiveDeadlineSeconds bounds one etcd dump/restore Job.
-  kubernetesBackupActiveDeadlineSeconds: 3600
-  # kubernetesBackupResources sizes the Kubernetes strategy Pod. The dump is held
-  # in ephemeral storage while it moves and jq reads it into memory, so a
-  # cluster with a large etcd prefix needs more of both.
-  kubernetesBackupResources:
-    requests:
-      cpu: 10m
-      memory: 64Mi
-      ephemeral-storage: 256Mi
-    limits:
-      cpu: "1"
-      memory: 1Gi
-      ephemeral-storage: 2Gi
-  # The Kafka metadata strategy carries no client image here: unlike the Altinity
-  # and RabbitMQ drivers, which need only curl (plus jq for Altinity), its driver
-  # runs the Kafka Admin-API CLI (kafka-topics / kafka-configs), which only the
-  # Strimzi broker image ships. So the controller resolves the image from
-  # the target Kafka broker at reconcile time (strategy-kafka-default.yaml renders
-  # the container image as the "{{ .ClientImage }}" placeholder), and records it on
-  # the Backup so cleanup can reuse it once the broker is gone. No pin to drift.
+  image: "ghcr.io/cozystack/backup-strategies/backupstrategy-controller:latest"
   replicas: 2
   debug: false
   metrics:
@@ -147,12 +95,6 @@ backupStorage:
   # untrusted-cert endpoint failing closed instead of silently insecure. Prefer
   # endpointCASecretName for a self-signed endpoint.
   insecureSkipTLSVerify: false
-  # systemNamespaces — namespaces where the controller eagerly projects
-  # cozy-backups-creds so long-lived static references (Velero BSL, FDB
-  # operator deployments) keep finding the Secret without on-demand
-  # rendering. Tenants are projected lazily during BackupJob reconcile.
-  systemNamespaces:
-    - cozy-velero
   # reconcileDefaultObjects enables the controller's DefaultObjectsGate.
   #
   # The Strategy CRs and the Velero BSL below are Helm-templated behind a
@@ -196,28 +138,3 @@ backupStorage:
   # cozystack_backup_default_objects_check_errors_total, which marks the
   # gauge stale) if you do.
   reconcileDefaultObjects: true
-# velero — BSL rendering. The cozy-default BackupStorageLocation is
-# created in cozy-velero by templates/velero-bsl.yaml so endpoint/bucket/
-# region come from the same backupStorage block used by Strategy CRs and
-# the projector, eliminating drift.
-#
-# bslEnabled defaults to TRUE because cozystack.velero is a hard
-# dependsOn for this PackageSource (see
-# packages/core/platform/sources/backupstrategy-controller.yaml) — the
-# Velero CRDs are guaranteed to exist by the time this chart installs.
-# The BSL template additionally gates itself on a populated BucketClaim
-# status via the bucketName helper, so on a bootstrap install the BSL
-# materialises only after the platform Bucket reconciles AND the
-# DefaultObjectsGate has forced a real Helm upgrade (an interval reconcile
-# alone does not re-render). Setting this
-# to false is an explicit opt-out for clusters that disable VM backups
-# entirely and want to avoid the cluster-default BSL. In that case the
-# cozy-default-velero-vminstance / -vmdisk Strategy CRs are gated off the
-# same flag and are NOT rendered either, so the DefaultObjectsGate does
-# not expect them (it would otherwise force a Helm upgrade forever against
-# a render that can never produce them). VM BackupJobs against cozy-default
-# still fail, because the BackupClass keeps routing VMInstance / VMDisk to
-# those absent strategies.
-velero:
-  bslEnabled: true
-  namespace: cozy-velero

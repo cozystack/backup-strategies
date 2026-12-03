@@ -18,9 +18,9 @@ import (
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	strategyv1alpha1 "github.com/cozystack/cozystack/api/backups/strategy/v1alpha1"
+	strategyv1alpha1 "github.com/cozystack/backup-strategies/api/strategy/v1alpha1"
+	"github.com/cozystack/backup-strategies/internal/backupcontroller/cnpgtypes"
 	backupsv1alpha1 "github.com/cozystack/cozystack/api/backups/v1alpha1"
-	"github.com/cozystack/cozystack/internal/backupcontroller/cnpgtypes"
 	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
 )
 
@@ -314,38 +314,6 @@ func TestBackupCleanup_MongoDB_DoesNotFallThroughToVelero(t *testing.T) {
 	got := &velerov1.Backup{}
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: veleroNamespace, Name: "stale-vb-mongo"}, got); err != nil {
 		t.Fatalf("Velero Backup unexpectedly removed: %v", err)
-	}
-}
-
-// TestStrategyKindForBackup mirrors the dispatcher's strategy lookup. Useful
-// in isolation when reasoning about edge cases (empty strategyRef, etc.).
-func TestStrategyKindForBackup(t *testing.T) {
-	apiGroup := strategyv1alpha1.GroupVersion.Group
-	cases := []struct {
-		name string
-		kind string
-		want string
-	}{
-		{"velero", strategyv1alpha1.VeleroStrategyKind, strategyv1alpha1.VeleroStrategyKind},
-		{"cnpg", strategyv1alpha1.CNPGStrategyKind, strategyv1alpha1.CNPGStrategyKind},
-		{"job", strategyv1alpha1.JobStrategyKind, strategyv1alpha1.JobStrategyKind},
-		{"altinity", strategyv1alpha1.AltinityStrategyKind, strategyv1alpha1.AltinityStrategyKind},
-		{"mariadb", strategyv1alpha1.MariaDBStrategyKind, strategyv1alpha1.MariaDBStrategyKind},
-		{"empty", "", ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			b := &backupsv1alpha1.Backup{
-				Spec: backupsv1alpha1.BackupSpec{
-					StrategyRef: corev1.TypedLocalObjectReference{
-						APIGroup: &apiGroup, Kind: tc.kind, Name: "s",
-					},
-				},
-			}
-			if got := strategyKindForBackup(b); got != tc.want {
-				t.Errorf("got %q want %q", got, tc.want)
-			}
-		})
 	}
 }
 
