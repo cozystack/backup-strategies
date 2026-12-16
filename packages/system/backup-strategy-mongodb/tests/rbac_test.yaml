@@ -79,7 +79,7 @@ tests:
             apiGroups: ["strategy.backups.cozystack.io"]
             resources: ["mariadbs"]
 
-  - it: "least privilege: patches the live cluster but cannot delete it; removes only its own backups; no batch, Velero or CNPG access"
+  - it: "least privilege: patches the live cluster but cannot delete it; removes only its own backups; runs only Jobs in batch; no Velero or CNPG access"
     template: templates/controller.yaml
     documentSelector:
       path: kind
@@ -100,8 +100,15 @@ tests:
       - notContains:
           path: rules[?(@.resources[0]=="perconaservermongodbrestores")].verbs
           content: delete
+      # The post-restore credential check runs as a Job.
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["batch"]
+            resources: ["jobs"]
+            verbs: ["get", "list", "watch", "create", "delete"]
       - notExists:
-          path: rules[?(@.apiGroups[0]=="batch")]
+          path: rules[?(@.apiGroups[0]=="batch" && @.resources[0]!="jobs")]
       - notExists:
           path: rules[?(@.apiGroups[0]=="velero.io")]
       - notExists:

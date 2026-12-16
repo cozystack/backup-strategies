@@ -15,6 +15,11 @@
 - apiGroups: ["psmdb.percona.com"]
   resources: ["perconaservermongodbrestores"]
   verbs: ["get", "list", "watch", "create"]
+# A restore checks the target's own credentials with a Job before it
+# reports success.
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["get", "list", "watch", "create", "delete"]
 {{- end -}}
 
 {{- define "backup-strategy.env" -}}
